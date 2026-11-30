@@ -313,3 +313,29 @@ test("after a thinking-budget stop, summarizeThought sends the model's own summa
   assert.match(f.sent[0], /<thinking-so-far>\nbbbbb\n<\/thinking-so-far>/);
   assert.equal(options({ PI_GUARD_SUMMARIZE_THOUGHT: "on" }).summarizeThought, true);
 });
+
+test("deadline: the first tool result gives the time budget, then notes at 75% and 90% (AGENTBOX_DEADLINE)", async () => {
+  const realNow = Date.now;
+  let now = 1_000_000_000_000;   // ms
+  Date.now = () => now;
+  try {
+    const { pi, emit } = fakePi();
+    installLocalModelGuard(pi, { ...opts, deadline: now / 1000 + 3600 });
+    const ev = { toolName: "bash", isError: false, content: [{ type: "text", text: "ok" }] };
+    const text = out => (out?.content || []).map(c => c.text).join("");
+    assert.match(text(await emit("tool_result", ev, ctx)), /about 60 minutes in all/);
+    now += 10 * 60_000;
+    assert.equal(await emit("tool_result", ev, ctx), undefined, "nothing at 17%");
+    now += 36 * 60_000;   // 46 min used: 77%
+    assert.match(text(await emit("tool_result", ev, ctx)), /About 14 minutes left\. Stop adding new things/);
+    assert.equal(await emit("tool_result", ev, ctx), undefined, "said once");
+    now += 9 * 60_000;    // 55 min used: 92%
+    assert.match(text(await emit("tool_result", ev, ctx)), /About 5 minutes left\. Do not start any big change/);
+    assert.equal(await emit("tool_result", ev, ctx), undefined);
+    const { pi: pi2, emit: emit2 } = fakePi();
+    installLocalModelGuard(pi2, opts);   // no deadline set: silent
+    assert.equal(await emit2("tool_result", ev, ctx), undefined);
+  } finally {
+    Date.now = realNow;
+  }
+});

@@ -18,6 +18,10 @@
 //    in this request, so no write is replayed (pi-local-harness task 370).
 // 8. Early compaction (agent_end): after a turn that passes a share of the context window, the
 //    session is compacted once, keeping the open work (pi-local-harness task 116).
+// 10. Deadline (tool_result, 2026-12-01): when the runner sets AGENTBOX_DEADLINE (Unix seconds), the first tool result
+//    says how long the task has, and at 75% and 90% of it a note says how much is left: stop adding, make the
+//    deliverable complete and correct now. Inkling 2 polished a passing design until the cap twice (penpot-v2) and was cut
+//    mid-change with texts overlapping.
 // 9. Model profiles, switched on by model id (see PROFILES). gpt-oss: an opt-in reasoning effort when pi's
 //    thinking is off (PI_GUARD_GPT_OSS_EFFORT; pi sends none, so Ollama uses medium), the working folder's files in the system
 //    prompt (it opened every agentic-v1 task by reading "" as a file), and a hint when read is given
@@ -93,6 +97,7 @@ export function options(env = process.env) {
     toolJsonRetry: env.PI_GUARD_TOOL_JSON_RETRY !== "off",
     compactAt: Math.min(num("PI_GUARD_COMPACT_AT", 0.6), 1),
     profiles: env.PI_GUARD_PROFILE !== "off",
+    deadline: Number(env.AGENTBOX_DEADLINE) > 0 ? Number(env.AGENTBOX_DEADLINE) : 0,
     // reasoning_effort for gpt-oss when pi's thinking is off: low, medium, high, or "default" to send none
     gptOssEffort: env.PI_GUARD_GPT_OSS_EFFORT || "",
     // the working folder's files in the system prompt: "auto" (the model's profile decides), "on" or "off"
@@ -190,7 +195,36 @@ export function installLocalModelGuard(pi, opts = options(), { now = () => Date.
     return { systemPrompt: `${event.systemPrompt}\n\n${folderSection(listing)}` };
   });
 
+  // 10. Deadline notes, added to a tool result (no extra turn).
+  let deadlineStart = 0, deadlineSaid = 0;
+  const deadlineNote = () => {
+    if (!opts.deadline) return "";
+    const now = Date.now() / 1000;
+    if (!deadlineStart) deadlineStart = now;
+    const total = Math.max(60, opts.deadline - deadlineStart), left = Math.max(0, opts.deadline - now), used = 1 - left / total;
+    const mins = Math.max(1, Math.round(left / 60));
+    if (deadlineSaid === 0) {
+      deadlineSaid = 1;
+      return `\n[time] This task has about ${Math.round(total / 60)} minutes in all. Get a complete, correct result early, then improve it.`;
+    }
+    if (deadlineSaid === 1 && used >= 0.75) {
+      deadlineSaid = 2;
+      return `\n[time] About ${mins} minutes left. Stop adding new things. Make sure what you deliver fully meets the brief now: check it, fix what is broken, and leave it in a complete state.`;
+    }
+    if (deadlineSaid === 2 && used >= 0.9) {
+      deadlineSaid = 3;
+      return `\n[time] About ${mins} minutes left. Do not start any big change you cannot finish: make sure the result is complete and correct, then give your final answer.`;
+    }
+    return "";
+  };
+
   pi.on("tool_result", (event, ctx) => {
+    const note = deadlineNote();
+    if (note) {
+      stats.hinted++;
+      record("deadline", ctx, { note: note.trim().slice(0, 60) });
+      return { content: [...(event.content || []), { type: "text", text: note }] };
+    }
     if (!profileFor(ctx?.model?.id, opts)?.folderHint || event?.toolName !== "read" || !event.isError) return undefined;
     const text = (event.content || []).filter(c => c?.type === "text").map(c => c.text || "").join("\n");
     if (!/EISDIR|is a directory/i.test(text)) return undefined;
