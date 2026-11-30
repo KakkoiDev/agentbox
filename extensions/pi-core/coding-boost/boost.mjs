@@ -65,9 +65,20 @@ export const PROFILES = [
     perfCheck: true,
     rereadNote: true,
   },
+  {
+    id: "inkling",
+    match: model => /^inkling(?::|-|$)/i.test(model ?? ""),
+    why: "Inkling 2 Mini on agentic-v4 (2026-11-26): wrote whole programs inside one thinking turn (62k-103k characters, 10-15 min), then a trivial tool call, then the program again; ics-recurrence timed out mid-thought.",
+    draftEarly: true,
+  },
 ];
 export const profileFor = (model, opts = {}) => opts.profiles === false ? null : PROFILES.find(p => p.match(model)) || null;
 const auto = (setting, profileValue) => setting === "on" || (setting !== "off" && Boolean(profileValue));
+
+export const DRAFT_EARLY_RULE = `## Draft in the file, not in your head
+
+Do not write the full implementation in your thinking. Plan briefly, write a first working version to the file early, run
+the tests, then improve it from what they show. Several short think-write-test rounds beat one long plan.`;
 
 export const verifyNudge = files => `You changed ${files} and no passing test ran on that code yet. Run the tests, fix what fails, and finish the request. If it cannot be tested, say why in one line.`;
 
@@ -101,6 +112,7 @@ export function options(env = process.env) {
     // "auto" (the model's profile decides), "on" or "off"
     perfCheck: ["on", "off"].includes(env.PI_CODING_PERF_CHECK) ? env.PI_CODING_PERF_CHECK : "auto",
     rereadNote: ["on", "off"].includes(env.PI_CODING_REREAD_NOTE) ? env.PI_CODING_REREAD_NOTE : "auto",
+    draftEarly: ["on", "off"].includes(env.PI_CODING_DRAFT_EARLY) ? env.PI_CODING_DRAFT_EARLY : "auto",
     hintAfterSet: env.PI_CODING_EDIT_HINT_AFTER !== undefined && env.PI_CODING_EDIT_HINT_AFTER !== "",
   };
 }
@@ -299,6 +311,7 @@ export function installCodingBoost(pi, opts = options(), { now = () => Date.now(
     if (opts.rules) parts.push(CODING_RULES);
     else if (opts.verify && opts.verifyRule) parts.push(VERIFY_RULE);
     if (opts.terse) parts.push(TERSE_STYLE);
+    if (auto(opts.draftEarly, profileFor(ctx?.model?.id, opts)?.draftEarly)) parts.push(DRAFT_EARLY_RULE);
     const chosen = chooseGuides(event?.prompt, guides, opts.maxGuides);
     if (chosen.length) { stats.guides += chosen.length; record("guides", ctx, { guides: chosen.map(g => g.name) }); parts.push(...chosen.map(g => g.text)); }
     if (!parts.length || typeof event?.systemPrompt !== "string") return undefined;

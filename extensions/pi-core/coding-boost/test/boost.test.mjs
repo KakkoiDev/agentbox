@@ -43,7 +43,7 @@ test("the system prompt gets the coding rules, the terse style and only the guid
 
 test("guides are chosen by trigger words, most matched first", () => {
   const guides = loadGuides();
-  assert.deepEqual(guides.map(g => g.name), ["bug", "doubt", "rename", "speed"]);
+  assert.deepEqual(guides.map(g => g.name), ["bug", "doubt", "edge-cases", "rename", "speed"]);
   assert.deepEqual(chooseGuides("Rename foo everywhere, it's broken", guides).map(g => g.name), ["rename", "bug"]);
   assert.deepEqual(chooseGuides("make a todo app", guides), []);
 });
@@ -257,4 +257,22 @@ test("testOutcome reads a test run's result where the exit code is lost", () => 
   assert.equal(testOutcome("pytest | tail -3", "3 passed", false), null);
   assert.equal(testOutcome("ls; cat a.py", "x", false), null);
   assert.equal(testOutcome("cd ws && ./fight --games 10", "won 7/10", false), "pass");
+});
+
+test("Inkling gets the draft-early rule; other models do not unless it is switched on", async () => {
+  const prompt = async (id, env = {}) => {
+    const { pi, emit } = fakePi();
+    installCodingBoost(pi, options(env));
+    const out = await emit("before_agent_start", { prompt: "add a feature", systemPrompt: "BASE" }, { ...ctx, model: { provider: "ollama", id } });
+    return out?.systemPrompt || "";
+  };
+  assert.match(await prompt("inkling-2-mini:26b-a5b-nvfp4"), /Draft in the file, not in your head/);
+  assert.doesNotMatch(await prompt("qwen3.8:27b-mlx"), /Draft in the file/);
+  assert.match(await prompt("qwen3.8:27b-mlx", { PI_CODING_DRAFT_EARLY: "on" }), /Draft in the file/);
+  assert.doesNotMatch(await prompt("inkling-2-mini:26b-a5b-nvfp4", { PI_CODING_DRAFT_EARLY: "off" }), /Draft in the file/);
+});
+
+test("the edge-case guide comes with interval and boundary requests", () => {
+  const names = chooseGuides("Fix free_slots: intervals are half open and the edge cases at the boundary fail", loadGuides()).map(g => g.name);
+  assert.ok(names.includes("edge-cases"));
 });

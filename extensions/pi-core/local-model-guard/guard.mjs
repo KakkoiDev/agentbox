@@ -28,6 +28,7 @@ import { classifyTurn, turnRecovery, parseTextToolCalls, createStallWatch, creat
 
 const STALL_NUDGE = "Your last response stopped producing output and was cancelled. Continue the task: call a tool to make progress, or reply with your final answer.";
 const LOOP_NUDGE = "Your reasoning repeated the same lines and was stopped. Do not work it out again: take the next concrete step now with a tool call, another way if the last one failed, or reply with your final answer.";
+const THINK_NUDGE = "You have been thinking for a long time without acting, so that turn was stopped. Stop planning: write your current draft to the file now, run the tests, and fix from their output.";
 const TOOL_JSON_NUDGE = "The server returned incomplete tool JSON or another JSON syntax error; that call did not run. Submit a short valid tool call. Read files for facts you need; keep large content out of a single call.";
 const COMPACT_NOTE = "Keep the open work: what the person asked for, decisions made, files touched, and what is left to do. Drop finished detail.";
 const TEMPLATE_TOKENS = /<channel\|>|<\|[^<>\n]*\|>/g;
@@ -46,6 +47,12 @@ export const PROFILES = [
     effort: null,
     listFiles: true,
     folderHint: true,
+  },
+  {
+    id: "inkling",
+    match: model => /^inkling(?::|-|$)/i.test(model ?? ""),
+    why: "Inkling 2 Mini on agentic-v4 (2026-11-26): single thinking turns of 62k-103k characters (10-15 min) that wrote and rewrote whole programs before acting; ics-recurrence timed out mid-thought. Qwen 3.8 and DeepSeek peaked at 15-20k.",
+    thinkBudget: 40000,
   },
 ];
 export const profileFor = (model, opts = {}) => opts.profiles === false ? null : PROFILES.find(p => p.match(model)) || null;
@@ -90,6 +97,18 @@ export function options(env = process.env) {
     gptOssEffort: env.PI_GUARD_GPT_OSS_EFFORT || "",
     // the working folder's files in the system prompt: "auto" (the model's profile decides), "on" or "off"
     listFiles: ["on", "off"].includes(env.PI_GUARD_LIST_FILES) ? env.PI_GUARD_LIST_FILES : "auto",
+    // thinking characters per turn before the turn is stopped and the model told to act: a number, 0 = off, unset = profile
+    thinkBudget: env.PI_GUARD_THINK_BUDGET !== undefined && env.PI_GUARD_THINK_BUDGET !== "" ? num("PI_GUARD_THINK_BUDGET", 0) : null,
+    maxBudgetStops: num("PI_GUARD_MAX_BUDGET_STOPS", 4),
+    // after a thinking-budget stop: the thinking level for the rest of that request ("" = keep), and how many characters
+    // of the stopped turn's thinking go back to the model with the nudge (an aborted turn's thinking is otherwise lost,
+    // so the model starts its reasoning over; 0 = none)
+    afterStopThinking: env.PI_GUARD_AFTER_STOP_THINKING || "",
+    carryThought: num("PI_GUARD_CARRY_THOUGHT", 0),
+    thinkNudge: env.PI_GUARD_THINK_NUDGE || "",
+    // after a thinking-budget stop, ask the same model (low effort) to sum the stopped thinking up as a short plan and
+    // send that back with the nudge (falls back to carryThought's tail when the call fails)
+    summarizeThought: env.PI_GUARD_SUMMARIZE_THOUGHT === "on",
   };
 }
 
@@ -97,10 +116,30 @@ const textOf = message => (message.content || []).filter(c => c?.type === "text"
 const thinkingOf = message => (message.content || []).filter(c => c?.type === "thinking").map(c => c.thinking || "").join("\n");
 const callsOf = message => (message.content || []).filter(c => c?.type === "toolCall");
 
-export function installLocalModelGuard(pi, opts = options(), { now = () => Date.now(), timers = globalThis } = {}) {
+const SUMMARY_ASK = "Below is your own unfinished reasoning about the task, cut off because it ran too long. Sum it up as a short working plan, at most 12 lines: the decisions already made (a few words of why each), what is still open, and the next concrete step. No code.";
+
+/** The model's own summary of its stopped thinking, through the provider's OpenAI-style endpoint; "" when that fails. */
+export async function summarizeThinking(model, text, fetchImpl = globalThis.fetch) {
+  const base = model?.baseUrl || "";
+  if (!base || !fetchImpl || !text) return "";
+  try {
+    const res = await fetchImpl(`${base.replace(/\/$/, "")}/chat/completions`, {
+      method: "POST", headers: { "content-type": "application/json", authorization: "Bearer local" },
+      body: JSON.stringify({ model: model.id, stream: false, max_tokens: 3000, reasoning_effort: "low",
+                             messages: [{ role: "user", content: `${SUMMARY_ASK}\n\n<reasoning>\n${text}\n</reasoning>` }] }),
+      signal: AbortSignal.timeout?.(180000),
+    });
+    const j = await res.json();
+    return String(j?.choices?.[0]?.message?.content || "").trim();
+  } catch { return ""; }
+}
+
+export function installLocalModelGuard(pi, opts = options(), { now = () => Date.now(), timers = globalThis, fetchImpl = globalThis.fetch } = {}) {
   const stats = { adjusted: 0, repaired: 0, nudged: 0, stalls: 0, loops: 0, stripped: 0, compacted: 0, stopped: 0, listed: 0, hinted: 0 };
   let nudges = 0, lastKind = null, resending = false, stalled = null, watch = null, timer = null, seq = 0;
-  let thoughts = createReasoningWatch(), brokenJson = false, mutated = false, compacted = false;
+  let thoughts = createReasoningWatch(), brokenJson = false, mutated = false, compacted = false, thought = 0, budgetStops = 0;
+  let tail = "", carried = "", savedLevel = null, full = "", stoppedThought = "";
+  const budgetFor = model => opts.thinkBudget ?? profileFor(model, opts)?.thinkBudget ?? 0;
 
   const record = (event, ctx, data = {}) => {
     const entry = { event, at: new Date(now()).toISOString(), model: ctx?.model?.id, ...data };
@@ -115,7 +154,10 @@ export function installLocalModelGuard(pi, opts = options(), { now = () => Date.
   // A new request from the person resets the nudge budget; the guard's own follow-ups do not.
   pi.on("before_agent_start", () => {
     if (resending) resending = false;
-    else { nudges = 0; mutated = false; }
+    else {
+      nudges = 0; mutated = false; budgetStops = 0;
+      if (savedLevel) { try { pi.setThinkingLevel?.(savedLevel); } catch {} savedLevel = null; }   // a new request: the person's level again
+    }
     lastKind = null;
   });
   pi.on("agent_start", () => { thoughts = createReasoningWatch(); brokenJson = false; compacted = false; });
@@ -159,6 +201,7 @@ export function installLocalModelGuard(pi, opts = options(), { now = () => Date.
   });
 
   pi.on("message_start", (event, ctx) => {
+    if (event?.message?.role === "assistant") { thought = 0; tail = ""; full = ""; }
     if (event?.message?.role !== "assistant" || !opts.idleMs) return;
     clearTimer();
     stalled = null;
@@ -175,8 +218,20 @@ export function installLocalModelGuard(pi, opts = options(), { now = () => Date.
   pi.on("message_update", (event, ctx) => {
     watch?.observe();
     const stream = event?.assistantMessageEvent;
-    if (!opts.loopWatch || stalled || stream?.type !== "thinking_delta" || typeof stream.delta !== "string") return;
-    if (!thoughts(stream.delta)) return;
+    if (stalled || stream?.type !== "thinking_delta" || typeof stream.delta !== "string") return;
+    thought += stream.delta.length;
+    if (opts.carryThought) tail = (tail + stream.delta).slice(-opts.carryThought);
+    if (opts.summarizeThought) full += stream.delta;
+    const budget = budgetFor(ctx?.model?.id);
+    if (budget && thought > budget && budgetStops < opts.maxBudgetStops) {
+      clearTimer(); watch = null;
+      stalled = "thinking-budget"; budgetStops++; stats.budgetStops = (stats.budgetStops || 0) + 1;
+      record("thinking-budget", ctx, { reason: "thinking-budget", chars: thought });
+      carried = tail; stoppedThought = full;
+      try { ctx?.abort?.(); } catch {}
+      return;
+    }
+    if (!opts.loopWatch || !thoughts(stream.delta)) return;
     clearTimer(); watch = null;
     stalled = "reasoning-loop"; stats.loops++;
     record("reasoning-loop", ctx, { reason: "reasoning-loop" });
@@ -249,6 +304,23 @@ export function installLocalModelGuard(pi, opts = options(), { now = () => Date.
     const reason = stalled;
     if (!reason || !event?.aborted) return;
     stalled = null;
+    if (reason === "thinking-budget") {   // its own allowance (maxBudgetStops), counted where it stopped the turn
+      stats.nudged++;
+      record("nudged", ctx, { reason, budgetStop: budgetStops });
+      if (opts.afterStopThinking) {
+        try { savedLevel ??= pi.getThinkingLevel?.() ?? null; pi.setThinkingLevel?.(opts.afterStopThinking); } catch {}
+      }
+      const tailNote = carried ? `\n\nWhere your stopped thinking had got to (its last part):\n<thinking-so-far>\n${carried}\n</thinking-so-far>\nPick up from there and act.` : "";
+      const text = stoppedThought, model = ctx?.model;
+      carried = ""; stoppedThought = "";
+      resending = true;
+      if (!opts.summarizeThought) { pi.sendUserMessage((opts.thinkNudge || THINK_NUDGE) + tailNote); return; }
+      return summarizeThinking(model, text, fetchImpl).then(summary => {
+        record("summarized", ctx, { chars: text.length, summaryChars: summary.length });
+        const note = summary ? `\n\nYour stopped thinking, summed up:\n<plan-so-far>\n${summary}\n</plan-so-far>\nThose decisions are made; do not reconsider them. Act on the next step.` : tailNote;
+        pi.sendUserMessage((opts.thinkNudge || THINK_NUDGE) + note);
+      });
+    }
     if (nudges >= opts.maxNudges) { stats.stopped++; record("out-of-nudges", ctx, { reason }); return; }
     nudges++; stats.nudged++;
     record("nudged", ctx, { reason, nudge: nudges });

@@ -218,3 +218,98 @@ test("gpt-oss: read on a folder gets a hint to list it with bash", async () => {
   assert.equal(await emit("tool_result", { ...ev, isError: false }, gpt), undefined);
   assert.equal(profileFor("gpt-oss:20b").id, "gpt-oss");
 });
+
+test("Inkling: a turn that thinks past its budget is stopped and told to write its draft; other models are untouched", async () => {
+  const run = async (id, extra = {}) => {
+    const { pi, emit, sent } = fakePi();
+    installLocalModelGuard(pi, { ...opts, loopWatch: false, ...extra });
+    const c = { ...ctx, model: { provider: "ollama", id } };
+    await emit("before_agent_start", {}, c);
+    await emit("agent_start", {}, c);
+    await emit("message_start", { message: { role: "assistant" } }, c);
+    for (let i = 0; i < 45; i++) await emit("message_update", { assistantMessageEvent: { type: "thinking_delta", delta: "x".repeat(1000) } }, c);
+    await emit("agent_settled", { aborted: Boolean(c.aborted) }, c);
+    return { aborted: c.aborted, sent };
+  };
+  const ink = await run("inkling-2-mini:26b-a5b-nvfp4");
+  assert.equal(ink.aborted, true);
+  assert.match(ink.sent[0], /write your current draft to the file now/);
+  assert.equal((await run("qwen3.8:27b-mlx")).aborted, undefined);
+  assert.equal((await run("qwen3.8:27b-mlx", { thinkBudget: 30000 })).aborted, true);   // PI_GUARD_THINK_BUDGET for any model
+  assert.equal((await run("inkling-2-mini:26b-a5b-nvfp4", { thinkBudget: 0 })).aborted, undefined);   // 0 turns it off
+  assert.equal(options({ PI_GUARD_THINK_BUDGET: "0" }).thinkBudget, 0);
+  assert.equal(options({}).thinkBudget, null);
+});
+
+test("the thinking budget counts per message and stops at most maxBudgetStops times per request", async () => {
+  const { pi, emit, sent } = fakePi();
+  installLocalModelGuard(pi, { ...opts, loopWatch: false, maxBudgetStops: 2 });
+  const c = { ...ctx, model: { provider: "ollama", id: "inkling-2-mini:26b-a5b-iq4_NL" } };
+  await emit("before_agent_start", {}, c);
+  await emit("agent_start", {}, c);
+  for (let round = 0; round < 3; round++) {
+    c.aborted = undefined;
+    await emit("message_start", { message: { role: "assistant" } }, c);
+    await emit("message_update", { assistantMessageEvent: { type: "thinking_delta", delta: "y".repeat(30000) } }, c);
+    await emit("message_start", { message: { role: "assistant" } }, c);   // a new message starts from zero
+    await emit("message_update", { assistantMessageEvent: { type: "thinking_delta", delta: "y".repeat(30000) } }, c);
+    assert.equal(c.aborted, undefined);
+    await emit("message_update", { assistantMessageEvent: { type: "thinking_delta", delta: "y".repeat(15000) } }, c);
+    await emit("agent_settled", { aborted: Boolean(c.aborted) }, c);
+    await emit("before_agent_start", {}, c);   // the guard's own follow-up: same request
+  }
+  assert.equal(sent.length, 2);
+});
+
+test("after a thinking-budget stop: a lower thinking level until the next request, and the stopped thinking's tail with the nudge", async () => {
+  const { pi, emit, sent } = fakePi({ thinking: "high" });
+  let level = "high";
+  pi.getThinkingLevel = () => level;
+  pi.setThinkingLevel = l => { level = l; };
+  installLocalModelGuard(pi, { ...opts, loopWatch: false, afterStopThinking: "low", carryThought: 20 });
+  const c = { ...ctx, model: { provider: "ollama", id: "inkling-2-mini:26b-a5b-nvfp4" } };
+  await emit("before_agent_start", {}, c);
+  await emit("agent_start", {}, c);
+  await emit("message_start", { message: { role: "assistant" } }, c);
+  await emit("message_update", { assistantMessageEvent: { type: "thinking_delta", delta: "z".repeat(40000) } }, c);
+  await emit("message_update", { assistantMessageEvent: { type: "thinking_delta", delta: "so the plan is: X" } }, c);
+  await emit("agent_settled", { aborted: Boolean(c.aborted) }, c);
+  assert.equal(level, "low");
+  assert.match(sent[0], /write your current draft/);
+  assert.match(sent[0], /<thinking-so-far>\nzzzso the plan is: X\n<\/thinking-so-far>/);
+  await emit("before_agent_start", {}, c);   // the guard's follow-up keeps the low level
+  assert.equal(level, "low");
+  await emit("before_agent_start", {}, c);   // a new request from the person: their level again
+  assert.equal(level, "high");
+  const o = options({ PI_GUARD_AFTER_STOP_THINKING: "minimal", PI_GUARD_CARRY_THOUGHT: "3000", PI_GUARD_THINK_NUDGE: "Act now." });
+  assert.deepEqual([o.afterStopThinking, o.carryThought, o.thinkNudge], ["minimal", 3000, "Act now."]);
+  assert.deepEqual([options({}).afterStopThinking, options({}).carryThought], ["", 0]);
+});
+
+test("after a thinking-budget stop, summarizeThought sends the model's own summary of its stopped thinking", async () => {
+  const { pi, emit, sent, entries } = fakePi({ thinking: "high" });
+  let asked;
+  const fetchImpl = async (url, init) => { asked = { url, body: JSON.parse(init.body) }; return { json: async () => ({ choices: [{ message: { content: "1. use a dict\n2. next: write parse()" } }] }) }; };
+  installLocalModelGuard(pi, { ...opts, loopWatch: false, summarizeThought: true, carryThought: 10 }, { fetchImpl });
+  const c = { ...ctx, model: { provider: "ollama", id: "inkling-2-mini:26b-a5b-nvfp4", baseUrl: "http://127.0.0.1:11434/v1/" } };
+  await emit("before_agent_start", {}, c);
+  await emit("agent_start", {}, c);
+  await emit("message_start", { message: { role: "assistant" } }, c);
+  await emit("message_update", { assistantMessageEvent: { type: "thinking_delta", delta: "a".repeat(40001) } }, c);
+  await emit("agent_settled", { aborted: Boolean(c.aborted) }, c);
+  assert.equal(asked.url, "http://127.0.0.1:11434/v1/chat/completions");
+  assert.equal(asked.body.model, "inkling-2-mini:26b-a5b-nvfp4");
+  assert.match(asked.body.messages[0].content, /<reasoning>\na{40001}\n<\/reasoning>/);
+  assert.match(sent[0], /<plan-so-far>\n1\. use a dict\n2\. next: write parse\(\)\n<\/plan-so-far>/);
+  assert.ok(entries.some(e => e.data.event === "summarized"));
+  // a failed call falls back to the tail
+  const f = fakePi();
+  installLocalModelGuard(f.pi, { ...opts, loopWatch: false, summarizeThought: true, carryThought: 5 }, { fetchImpl: async () => { throw new Error("down"); } });
+  const c2 = { ...c, aborted: undefined };
+  await f.emit("before_agent_start", {}, c2);
+  await f.emit("message_start", { message: { role: "assistant" } }, c2);
+  await f.emit("message_update", { assistantMessageEvent: { type: "thinking_delta", delta: "b".repeat(40001) } }, c2);
+  await f.emit("agent_settled", { aborted: Boolean(c2.aborted) }, c2);
+  assert.match(f.sent[0], /<thinking-so-far>\nbbbbb\n<\/thinking-so-far>/);
+  assert.equal(options({ PI_GUARD_SUMMARIZE_THOUGHT: "on" }).summarizeThought, true);
+});
