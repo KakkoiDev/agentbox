@@ -66,6 +66,7 @@ DeepSeek needs your API key in `~/.config/deepseek/api-key` (`chmod 600`). agent
 | Part | For | Why |
 |---|---|---|
 | command-timeout | every model | pi's bash tool has no timeout; one endless command used a task's whole 15 minutes (agentic-v4) |
+| keep-going | every model; two rules for Inkling | A turn cut by the output limit no longer ends the task: the model is told to act on what it has (Inkling 3-bit lost two hard tasks to ~28k-token thinking turns that never acted). Inkling also gets a thinking budget and "ship, then improve": 3/3 on the tasks overthinking lost, from 2/3 (overthink bench) |
 | local-model-guard | Gemma models | Gemma 4 26B went from 0–1/5 with a long hang every run to 3/5 with none (agentic-v1) |
 
 `coding-boost` (coding rules, guides, a wake-up to test unverified changes), `verify` (only the "test yourself first"

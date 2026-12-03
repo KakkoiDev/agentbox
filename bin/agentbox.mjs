@@ -25,6 +25,7 @@ const BUDGET = join(STATE, "deepseek-budget.json");
 // the part names in ai-core's harness profiles, as files of this package
 const PARTS = {
   "command-timeout": join(PKG, "extensions/command-timeout/index.ts"),
+  "keep-going": join(PKG, "extensions/pi-core/keep-going/index.ts"),
   "local-model-guard": join(PKG, "extensions/pi-core/local-model-guard/index.ts"),
   "coding-boost": join(PKG, "extensions/pi-core/coding-boost/index.ts"),
   "verify": join(PKG, "extensions/pi-core/verify/index.ts"),

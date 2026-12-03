@@ -25,6 +25,7 @@
   },
   "files": [
     "local-model-guard",
+    "keep-going",
     "coding-boost",
     "verify",
     "async-rewake/bin",
