@@ -172,6 +172,17 @@ async function run(a) {
   child.on("exit", (code, signal) => process.exit(code ?? (signal ? 1 : 0)));
 }
 
+/** An Ollama model's context window, and whether it is a GGUF model left at Ollama's 32k default. */
+async function ollamaWindow(name) {
+  try {
+    const r = await fetch(OLLAMA + "/api/show", { method: "POST", body: JSON.stringify({ model: name }), signal: AbortSignal.timeout(10000) });
+    const j = await r.json();
+    const trained = Object.entries(j.model_info ?? {}).find(([k]) => k.endsWith(".context_length"))?.[1] ?? null;
+    const ctx = await ollamaContext(name, OLLAMA);
+    return { ctx, trained, capped: j.details?.format === "gguf" && !/num_ctx/.test(j.parameters ?? "") && trained > ctx };
+  } catch { return null; }
+}
+
 const textOf = (content) => typeof content === "string" ? content : (content ?? []).filter((c) => c.type === "text").map((c) => c.text).join("\n");
 
 /** The draft of a real-life report: what was asked, how the session went, how it ended. */
@@ -260,6 +271,15 @@ async function main(argv) {
         ["Ollama answering", (await ollamaModels(OLLAMA)).length > 0], [`DeepSeek key (${KEY_FILE})`, existsSync(KEY_FILE)],
         ["DeepSeek proxy running", await listening(DEEPSEEK_PORT)]];
       for (const [n, ok] of checks) console.log(`${ok ? "ok " : "-- "} ${n}`);
+      // 2026-12-03: Ollama serves GGUF models at 32,768 tokens unless the model sets num_ctx. Inkling 2 Mini 3-bit lost
+      // agentic-v6 at that window (28k-token thinking turns filled it; pi compacted mid-task). 128k fit on the GPU once
+      // num_batch went down (compute buffer 15.5 GB -> 3.3 GB; writing speed the same, reading prompts 7% slower).
+      for (const m of await ollamaModels(OLLAMA)) {
+        const w = await ollamaWindow(m);
+        if (w?.capped) console.log(`-- ${m}: ${w.ctx} tokens (Ollama's GGUF default; trained for ${w.trained}). A bigger window: ` +
+          `ollama show ${m} --modelfile > M; add "PARAMETER num_ctx 131072" and "PARAMETER num_batch 128"; ollama create ${m} -f M`);
+        else if (w) console.log(`ok  ${m}: ${w.ctx} tokens`);
+      }
       if (which("pi")) console.log("    pi " + spawnSync("pi", ["--version"], { encoding: "utf8" }).stdout.trim());
       return console.log(`    agentbox ${VERSION}, state ${STATE}, config ${CONFIG}`);
     }

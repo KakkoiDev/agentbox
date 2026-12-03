@@ -49,7 +49,8 @@ agentbox
   `high` or `max`).
 - `agentbox -p "make the tests pass"` runs once without the interactive screen; anything agentbox doesn't know goes
   to pi.
-- `agentbox models` lists the models it can use, and `agentbox doctor` checks your setup.
+- `agentbox models` lists the models it can use, and `agentbox doctor` checks your setup, including each Ollama
+  model's context window: GGUF models left at Ollama's 32k default are flagged, with the two lines that raise it.
 - `agentbox harness -m MODEL` shows what that model gets and the bench result behind each part.
 - `agentbox spent` shows what DeepSeek has cost so far.
 - `agentbox install SOURCE` adds a pi package to agentbox's own pi config.
@@ -66,7 +67,7 @@ DeepSeek needs your API key in `~/.config/deepseek/api-key` (`chmod 600`). agent
 | Part | For | Why |
 |---|---|---|
 | command-timeout | every model | pi's bash tool has no timeout; one endless command used a task's whole 15 minutes (agentic-v4) |
-| keep-going | every model; two rules for Inkling | A turn cut by the output limit no longer ends the task: the model is told to act on what it has (Inkling 3-bit lost two hard tasks to ~28k-token thinking turns that never acted). Inkling also gets a thinking budget and "ship, then improve": 3/3 on the tasks overthinking lost, from 2/3 (overthink bench) |
+| keep-going | every model; two rules for Inkling | A turn cut by the output limit no longer ends the task: the model is told to act on what it has, with the end of its cut-off thinking so it picks up there instead of starting over (Inkling 3-bit lost two hard tasks to ~28k-token thinking turns that never acted, then re-read the files and thought it all again). Inkling also gets a thinking budget and "ship, then improve": 3/3 on the tasks overthinking lost, from 2/3 (overthink bench) |
 | local-model-guard | Gemma models | Gemma 4 26B went from 0–1/5 with a long hang every run to 3/5 with none (agentic-v1) |
 
 `coding-boost` (coding rules, guides, a wake-up to test unverified changes), `verify` (only the "test yourself first"

@@ -12,10 +12,22 @@
 //       tokens; home benches unchanged.
 //     "Ship, then improve" (doubt is answered by running code): 3/3 and 34/34 in two runs.
 //   Rules that did worse are not here: "trust your first approach" 2/3, tests-first 2/3, one point at a time 2/3.
+// - 0.3.1 (2026-12-03): the note carries the end of the cut turn's thinking. Inkling 2 Mini 3-bit on agentic-v6 with
+//   0.3.0: after each note it read the same files again and thought the same ~100k characters over (regex-engine three
+//   times, cron-dst twice), because a turn cut at the limit leaves nothing behind. With its own notes it picks up from
+//   there. Only the end (CARRY characters): the model's conclusions come last. (The guard's 40k-character thinking cap,
+//   with or without carried thinking or a summary, did worse in the overthink bench: 0-1/3 solved against 3/3; not used.)
 
 export const LENGTH_NUDGE = "Your last turn ran out of output space before you acted, so nothing from it reached the files. " +
   "Do not start planning again. Take the next concrete step now with a tool: write the code you have in mind into the file " +
   "(a rough draft is fine), run the tests, then fix what fails.";
+
+export const CARRY = 4000;   // characters of the cut turn's thinking that go back with the note (0 = none)
+
+export function lengthNote(thinking, carry = CARRY) {
+  const tail = carry > 0 ? String(thinking || "").trim().slice(-carry).trim() : "";
+  return tail ? `${LENGTH_NUDGE}\n\nWhere your thinking had got to when it was cut (its last part):\n<thinking-so-far>\n${tail}\n</thinking-so-far>\nPick up from there and act: do not read the files again unless you must.` : LENGTH_NUDGE;
+}
 
 export const RULES = {
   budget: "## Thinking budget\nThink at most about 300 words before each action. Long thinking is wasted: you lose it " +
@@ -32,6 +44,7 @@ export function options(env = process.env) {
   const n = Number(env.PI_KEEP_GOING_MAX_NUDGES);
   return {
     maxNudges: Number.isFinite(n) && n >= 0 ? n : 3,
+    carry: Number.isFinite(Number(env.PI_KEEP_GOING_CARRY)) && env.PI_KEEP_GOING_CARRY !== undefined && env.PI_KEEP_GOING_CARRY !== "" ? Number(env.PI_KEEP_GOING_CARRY) : CARRY,
     rules: (env.PI_KEEP_GOING_RULES ?? "auto").trim(),   // auto (by model) | off | a comma list of rule names
   };
 }
@@ -45,7 +58,7 @@ export function rulesFor(model, opts = options()) {
 const modelId = ctx => ctx?.model?.id ?? ctx?.model?.name ?? "";
 
 export function installKeepGoing(pi, opts = options()) {
-  let lastStop = null, nudges = 0;
+  let lastStop = null, lastThinking = "", nudges = 0;
   pi.on("agent_start", () => { lastStop = null; });
   pi.on("before_agent_start", (event, ctx) => {
     nudges = 0;
@@ -54,11 +67,14 @@ export function installKeepGoing(pi, opts = options()) {
     return { systemPrompt: `${event.systemPrompt}\n\n${rules.map(r => RULES[r]).join("\n\n")}` };
   });
   pi.on("message_end", event => {
-    if (event?.message?.role === "assistant") lastStop = event.message.stopReason ?? null;
+    if (event?.message?.role !== "assistant") return;
+    lastStop = event.message.stopReason ?? null;
+    lastThinking = (event.message.content || []).filter(c => c?.type === "thinking").map(c => c.thinking || "").join("\n");
   });
   pi.on("agent_before_settle", event => {
     if (event?.continue || event?.outcome !== "completed" || lastStop !== "length" || nudges >= opts.maxNudges) return undefined;
     nudges++; lastStop = null;
-    return { entries: [...(event.entries || []), { type: "custom_message", customType: "keep-going", content: LENGTH_NUDGE, display: true }], continue: true };
+    const content = lengthNote(lastThinking, opts.carry); lastThinking = "";
+    return { entries: [...(event.entries || []), { type: "custom_message", customType: "keep-going", content, display: true }], continue: true };
   });
 }

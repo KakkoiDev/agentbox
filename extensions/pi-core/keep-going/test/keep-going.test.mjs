@@ -1,13 +1,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { installKeepGoing, options, rulesFor, LENGTH_NUDGE, RULES } from "../keep-going.mjs";
+import { installKeepGoing, options, rulesFor, lengthNote, LENGTH_NUDGE, RULES, CARRY } from "../keep-going.mjs";
 
 function fakePi() {
   const handlers = {};
   return { on: (name, fn) => { (handlers[name] ??= []).push(fn); }, fire: (name, ev, ctx) => handlers[name]?.map(fn => fn(ev, ctx)).find(r => r !== undefined) };
 }
 const ctx = id => ({ model: { provider: "ollama", id } });
-const turn = (pi, stopReason) => pi.fire("message_end", { message: { role: "assistant", stopReason } });
+const turn = (pi, stopReason, thinking) => pi.fire("message_end", { message: { role: "assistant", stopReason, content: thinking ? [{ type: "thinking", thinking }] : [] } });
 const settle = pi => pi.fire("agent_before_settle", { outcome: "completed", entries: [] });
 
 test("a turn cut by the output limit is followed by an act-now note instead of ending the task", () => {
@@ -49,4 +49,24 @@ test("the rules can be switched off or chosen", () => {
   assert.deepEqual(rulesFor("inkling-2-mini:26b-a5b-nvfp4", options({ PI_KEEP_GOING_RULES: "off" })), []);
   assert.deepEqual(rulesFor("gpt-oss:20b", options({ PI_KEEP_GOING_RULES: "ship" })), ["ship"]);
   assert.ok(RULES.budget && RULES.ship);
+});
+
+test("the note carries the end of the cut turn's thinking, so the model does not start over", () => {
+  const pi = fakePi(); installKeepGoing(pi, options({}));
+  pi.fire("before_agent_start", { systemPrompt: "base" }, ctx("inkling-2-mini:26b-a5b-iq3"));
+  const thinking = "x".repeat(10000) + " PLAN: write a backtracking matcher, then run pytest.";
+  turn(pi, "length", thinking);
+  const note = settle(pi).entries.at(-1).content;
+  assert.ok(note.startsWith(LENGTH_NUDGE));
+  assert.match(note, /<thinking-so-far>[\s\S]*PLAN: write a backtracking matcher, then run pytest\.\n<\/thinking-so-far>/);
+  assert.ok(note.length < LENGTH_NUDGE.length + CARRY + 400, "only the end of the thinking");
+});
+
+test("no thinking, or carrying switched off: the plain note", () => {
+  assert.equal(lengthNote(""), LENGTH_NUDGE);
+  assert.equal(lengthNote("some thoughts", 0), LENGTH_NUDGE);
+  const pi = fakePi(); installKeepGoing(pi, options({ PI_KEEP_GOING_CARRY: "0" }));
+  pi.fire("before_agent_start", { systemPrompt: "base" }, ctx("m"));
+  turn(pi, "length", "thoughts");
+  assert.equal(settle(pi).entries.at(-1).content, LENGTH_NUDGE);
 });
