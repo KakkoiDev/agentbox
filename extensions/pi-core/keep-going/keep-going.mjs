@@ -29,6 +29,15 @@ export function lengthNote(thinking, carry = CARRY) {
   return tail ? `${LENGTH_NUDGE}\n\nWhere your thinking had got to when it was cut (its last part):\n<thinking-so-far>\n${tail}\n</thinking-so-far>\nPick up from there and act: do not read the files again unless you must.` : LENGTH_NUDGE;
 }
 
+// 2026-12-04 (bench failure review): Inkling 3-bit on agentic-v6 regex-engine probed Python's re module for 4 hours, 41
+// bash calls, and never wrote the file it was asked to make (cron-dst and the 0.3.0 runs the same: no write or edit at all).
+// After DRAFT_AFTER tool calls with nothing written, the tool's result carries a note to write a first version now (twice
+// per task at most: at DRAFT_AFTER and at twice that).
+export const DRAFT_AFTER = 20;
+export const draftNote = n => `[keep-going] ${n} tool calls so far and nothing written yet. If this task asks for code or files, ` +
+  "write a first version into the file now (a rough draft is fine), run the tests, then improve it. Probing more will not " +
+  "settle what a running draft shows you.";
+
 export const RULES = {
   budget: "## Thinking budget\nThink at most about 300 words before each action. Long thinking is wasted: you lose it " +
     "when the turn ends. If a question needs more than that, write code or a quick script that answers it instead.",
@@ -46,6 +55,7 @@ export function options(env = process.env) {
     maxNudges: Number.isFinite(n) && n >= 0 ? n : 3,
     carry: Number.isFinite(Number(env.PI_KEEP_GOING_CARRY)) && env.PI_KEEP_GOING_CARRY !== undefined && env.PI_KEEP_GOING_CARRY !== "" ? Number(env.PI_KEEP_GOING_CARRY) : CARRY,
     rules: (env.PI_KEEP_GOING_RULES ?? "auto").trim(),   // auto (by model) | off | a comma list of rule names
+    draftAfter: Number.isFinite(Number(env.PI_KEEP_GOING_DRAFT_AFTER)) && env.PI_KEEP_GOING_DRAFT_AFTER ? Number(env.PI_KEEP_GOING_DRAFT_AFTER) : DRAFT_AFTER,   // 0 = off
   };
 }
 
@@ -58,10 +68,10 @@ export function rulesFor(model, opts = options()) {
 const modelId = ctx => ctx?.model?.id ?? ctx?.model?.name ?? "";
 
 export function installKeepGoing(pi, opts = options()) {
-  let lastStop = null, lastThinking = "", nudges = 0;
+  let lastStop = null, lastThinking = "", nudges = 0, calls = 0, wrote = false, drafts = 0;
   pi.on("agent_start", () => { lastStop = null; });
   pi.on("before_agent_start", (event, ctx) => {
-    nudges = 0;
+    nudges = 0; calls = 0; wrote = false; drafts = 0;
     const rules = rulesFor(modelId(ctx), opts);
     if (!rules.length || typeof event?.systemPrompt !== "string") return undefined;
     return { systemPrompt: `${event.systemPrompt}\n\n${rules.map(r => RULES[r]).join("\n\n")}` };
@@ -70,6 +80,13 @@ export function installKeepGoing(pi, opts = options()) {
     if (event?.message?.role !== "assistant") return;
     lastStop = event.message.stopReason ?? null;
     lastThinking = (event.message.content || []).filter(c => c?.type === "thinking").map(c => c.thinking || "").join("\n");
+  });
+  pi.on("tool_result", event => {
+    calls++;
+    if ((event?.toolName === "write" || event?.toolName === "edit") && !event.isError) wrote = true;
+    if (wrote || !opts.draftAfter || drafts >= 2 || calls < opts.draftAfter * (drafts + 1)) return undefined;
+    drafts++;
+    return { content: [...(event.content || []), { type: "text", text: `\n${draftNote(calls)}` }] };
   });
   pi.on("agent_before_settle", event => {
     if (event?.continue || event?.outcome !== "completed" || lastStop !== "length" || nudges >= opts.maxNudges) return undefined;

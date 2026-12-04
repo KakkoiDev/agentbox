@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { installKeepGoing, options, rulesFor, lengthNote, LENGTH_NUDGE, RULES, CARRY } from "../keep-going.mjs";
+import { installKeepGoing, options, rulesFor, lengthNote, LENGTH_NUDGE, RULES, CARRY, DRAFT_AFTER } from "../keep-going.mjs";
 
 function fakePi() {
   const handlers = {};
@@ -69,4 +69,24 @@ test("no thinking, or carrying switched off: the plain note", () => {
   pi.fire("before_agent_start", { systemPrompt: "base" }, ctx("m"));
   turn(pi, "length", "thoughts");
   assert.equal(settle(pi).entries.at(-1).content, LENGTH_NUDGE);
+});
+
+test("after DRAFT_AFTER tool calls with nothing written, a tool result asks for a first draft (twice at most)", () => {
+  const pi = fakePi(); installKeepGoing(pi, options({}));
+  pi.fire("before_agent_start", { systemPrompt: "base" }, ctx("inkling-2-mini:26b-a5b-iq3"));
+  const call = () => pi.fire("tool_result", { toolName: "bash", content: [{ type: "text", text: "ok" }] });
+  const notes = [];
+  for (let i = 1; i <= DRAFT_AFTER * 3; i++) { const r = call(); if (r) notes.push([i, r.content.at(-1).text]); }
+  assert.deepEqual(notes.map(n => n[0]), [DRAFT_AFTER, DRAFT_AFTER * 2]);
+  assert.match(notes[0][1], /write a first version/);
+});
+
+test("no draft note once something was written, or when turned off", () => {
+  const pi = fakePi(); installKeepGoing(pi, options({}));
+  pi.fire("before_agent_start", { systemPrompt: "base" }, ctx("m"));
+  pi.fire("tool_result", { toolName: "write", content: [] });
+  for (let i = 0; i < DRAFT_AFTER * 2; i++) assert.equal(pi.fire("tool_result", { toolName: "bash", content: [] }), undefined);
+  const off = fakePi(); installKeepGoing(off, options({ PI_KEEP_GOING_DRAFT_AFTER: "0" }));
+  off.fire("before_agent_start", { systemPrompt: "base" }, ctx("m"));
+  for (let i = 0; i < DRAFT_AFTER * 2; i++) assert.equal(off.fire("tool_result", { toolName: "bash", content: [] }), undefined);
 });

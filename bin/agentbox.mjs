@@ -161,6 +161,9 @@ async function writePiConfig(model) {
   const st = join(PI_HOME, "settings.json");
   const s = existsSync(st) ? JSON.parse(readFileSync(st, "utf8")) : {};
   s.quietStartup ??= "header";
+  // local models can take minutes to read a long prompt before the first byte: pi's 5-minute idle limit ended tasks
+  // with "Request timed out." (2026-12-04 bench failure review); 30 minutes, so a dead server still fails
+  s.httpIdleTimeoutMs ??= 1800000;
   writeFileSync(st, JSON.stringify(s, null, 1));
   return cfg;
 }
