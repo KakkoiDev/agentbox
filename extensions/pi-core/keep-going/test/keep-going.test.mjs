@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { installKeepGoing, options, rulesFor, lengthNote, LENGTH_NUDGE, RULES, CARRY, DRAFT_AFTER, TURN_SECONDS, TIME_NUDGE } from "../keep-going.mjs";
+import { installKeepGoing, options, rulesFor, lengthNote, LENGTH_NUDGE, RULES, CARRY, DRAFT_AFTER, TURN_SECONDS, TIME_NUDGE, CUT_THINKING } from "../keep-going.mjs";
 
 function fakePi() {
   const handlers = {};
@@ -124,6 +124,46 @@ test("the turn-time cut leaves turns that act, turns under the limit, and the of
     pi.fire("agent_settled", { aborted: false });
   }
   assert.equal(options({ PI_KEEP_GOING_TURN_SECONDS: "300" }).turnMs, 300000);
+});
+
+test("a turn-time cut lowers the thinking level until the next tool result; a new request also restores it", () => {
+  const cutOnce = (pi, c, t) => {
+    pi.fire("message_start", { message: { role: "assistant" } });
+    t.v += TURN_SECONDS * 1000 + 1;
+    pi.fire("message_update", { assistantMessageEvent: { type: "thinking_delta", delta: "hmm" } }, c);
+    pi.fire("agent_settled", { aborted: true });
+  };
+  const setup = (env = {}, start = "high") => {
+    const t = { v: 0 }, pi = fakePi(), levels = [];
+    let level = start;
+    pi.getThinkingLevel = () => level; pi.setThinkingLevel = l => { level = l; levels.push(l); }; pi.sendUserMessage = () => {};
+    installKeepGoing(pi, options(env), { now: () => t.v });
+    pi.fire("before_agent_start", { systemPrompt: "base" }, ctx("inkling-2-mini-mlx-3bit"));
+    return { pi, t, levels, level: () => level, c: { abort() {} } };
+  };
+  const s = setup();
+  cutOnce(s.pi, s.c, s.t);
+  assert.equal(s.level(), CUT_THINKING);
+  s.pi.fire("before_agent_start", { systemPrompt: "base" }, ctx("inkling-2-mini-mlx-3bit"));   // the note's own turn
+  assert.equal(s.level(), CUT_THINKING, "kept for the follow-up turn");
+  cutOnce(s.pi, s.c, s.t);   // cut again: still low, the saved level is the first one
+  s.pi.fire("before_agent_start", { systemPrompt: "base" }, ctx("inkling-2-mini-mlx-3bit"));
+  s.pi.fire("tool_result", { toolName: "write", content: [] });
+  assert.equal(s.level(), "high", "back once it acts");
+  assert.deepEqual(s.levels, [CUT_THINKING, "high"]);
+
+  const n = setup();
+  cutOnce(n.pi, n.c, n.t);
+  n.pi.fire("before_agent_start", { systemPrompt: "base" }, ctx("inkling-2-mini-mlx-3bit"));
+  n.pi.fire("before_agent_start", { systemPrompt: "base" }, ctx("inkling-2-mini-mlx-3bit"));   // a new request
+  assert.equal(n.level(), "high");
+
+  for (const [env, start] of [[{ PI_KEEP_GOING_CUT_THINKING: "keep" }, "high"], [{}, "off"], [{}, CUT_THINKING]]) {
+    const k = setup(env, start);
+    cutOnce(k.pi, k.c, k.t);
+    assert.deepEqual(k.levels, [], `left alone: ${JSON.stringify(env)} ${start}`);
+  }
+  assert.equal(options({ PI_KEEP_GOING_CUT_THINKING: "minimal" }).cutThinking, "minimal");
 });
 
 test("no draft note once something was written, or when turned off", () => {

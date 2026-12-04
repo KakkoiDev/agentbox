@@ -49,6 +49,13 @@ export const TIME_NUDGE = "Your last turn thought for a long time without acting
   "reached the files. Do not start planning again. Take the next concrete step now with a tool: write the code you have in " +
   "mind into the file (a rough draft is fine), run the tests, then fix what fails.";
 
+// 2026-12-05 (auto-harness a1 review): the note alone did not make Inkling 3-bit on MLX act. On agentic-v2 and agentic-v4
+// it was cut at TURN_SECONDS once or three times in a row, and after each note it thought for another full TURN_SECONDS
+// and wrote nothing until the task timed out (thinking level "high"). A shorter second cut did worse (a2, reverted). Now a
+// time cut also lowers pi's thinking level to CUT_THINKING until the model's next tool result, then the level it had
+// comes back; a new request from the person also brings it back.
+export const CUT_THINKING = "low";
+
 export const RULES = {
   budget: "## Thinking budget\nThink at most about 300 words before each action. Long thinking is wasted: you lose it " +
     "when the turn ends. If a question needs more than that, write code or a quick script that answers it instead.",
@@ -70,6 +77,9 @@ export function options(env = process.env) {
     // seconds a turn may only think before it is stopped and told to act (0 = off)
     turnMs: (env.PI_KEEP_GOING_TURN_SECONDS !== undefined && env.PI_KEEP_GOING_TURN_SECONDS !== "" && Number(env.PI_KEEP_GOING_TURN_SECONDS) >= 0
       ? Number(env.PI_KEEP_GOING_TURN_SECONDS) : TURN_SECONDS) * 1000,
+    // thinking level after a turn-time cut, until the next tool result ("keep" or "" = leave the level alone)
+    cutThinking: env.PI_KEEP_GOING_CUT_THINKING === undefined ? CUT_THINKING
+      : ["", "keep"].includes(env.PI_KEEP_GOING_CUT_THINKING.trim()) ? "" : env.PI_KEEP_GOING_CUT_THINKING.trim(),
   };
 }
 
@@ -83,11 +93,16 @@ const modelId = ctx => ctx?.model?.id ?? ctx?.model?.name ?? "";
 
 export function installKeepGoing(pi, opts = options(), { now = () => Date.now() } = {}) {
   let lastStop = null, lastThinking = "", nudges = 0, calls = 0, wrote = false, drafts = 0;
-  let turnStart = null, acting = false, streamed = "", cut = false, resending = false;
+  let turnStart = null, acting = false, streamed = "", cut = false, resending = false, savedLevel = null;
+  const restoreLevel = () => {
+    if (savedLevel === null) return;
+    try { pi.setThinkingLevel?.(savedLevel); } catch {}
+    savedLevel = null;
+  };
   pi.on("agent_start", () => { lastStop = null; });
   pi.on("before_agent_start", (event, ctx) => {
     if (resending) resending = false;   // keep-going's own follow-up: the same task, same counts
-    else { nudges = 0; calls = 0; wrote = false; drafts = 0; }
+    else { nudges = 0; calls = 0; wrote = false; drafts = 0; restoreLevel(); }
     const rules = rulesFor(modelId(ctx), opts);
     if (!rules.length || typeof event?.systemPrompt !== "string") return undefined;
     return { systemPrompt: `${event.systemPrompt}\n\n${rules.map(r => RULES[r]).join("\n\n")}` };
@@ -112,6 +127,12 @@ export function installKeepGoing(pi, opts = options(), { now = () => Date.now() 
     cut = false; turnStart = null;
     if (!event?.aborted) return;
     nudges++; lastStop = null; resending = true;
+    if (opts.cutThinking && savedLevel === null) {
+      try {
+        const level = pi.getThinkingLevel?.();
+        if (level && level !== "off" && level !== opts.cutThinking) { savedLevel = level; pi.setThinkingLevel?.(opts.cutThinking); }
+      } catch {}
+    }
     const content = lengthNote(streamed, opts.carry, TIME_NUDGE); streamed = ""; lastThinking = "";
     pi.sendUserMessage?.(content);
   });
@@ -122,6 +143,7 @@ export function installKeepGoing(pi, opts = options(), { now = () => Date.now() 
   });
   pi.on("tool_result", event => {
     calls++;
+    restoreLevel();   // it acted: the thinking level it had before a turn-time cut
     if ((event?.toolName === "write" || event?.toolName === "edit") && !event.isError) wrote = true;
     if (wrote || !opts.draftAfter || drafts >= 2 || calls < opts.draftAfter * (drafts + 1)) return undefined;
     drafts++;
