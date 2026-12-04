@@ -1,0 +1,42 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { mkdtempSync, mkdirSync, writeFileSync, utimesSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { sessionDir, lastSession, thinks, chooseThinking, describe } from "../lib/cli.mjs";
+
+test("pi's session folder for a working folder", () => {
+  assert.equal(sessionDir("/h/pi", "/Users/me/proj"), "/h/pi/sessions/--Users-me-proj--");
+});
+
+test("--continue takes the newest session's model and thinking level", () => {
+  const dir = mkdtempSync(join(tmpdir(), "ab-"));
+  const line = (o) => JSON.stringify(o) + "\n";
+  writeFileSync(join(dir, "old.jsonl"), line({ type: "model_change", provider: "deepseek", modelId: "flash" }));
+  writeFileSync(join(dir, "new.jsonl"), line({ type: "session" }) + line({ type: "model_change", provider: "ollama", modelId: "inkling-2-mini:26b-a5b-nvfp4" })
+    + line({ type: "thinking_level_change", thinkingLevel: "high" }) + "not json\n");
+  utimesSync(join(dir, "old.jsonl"), new Date(1000), new Date(1000));
+  const s = lastSession(dir);
+  assert.equal(s.model, "ollama/inkling-2-mini:26b-a5b-nvfp4");
+  assert.equal(s.thinking, "high");
+  assert.equal(lastSession(join(dir, "missing")), null);
+  const empty = join(dir, "empty"); mkdirSync(empty);
+  assert.equal(lastSession(empty), null);
+});
+
+test("thinking: asked, then the session's, the config's, else high for a model that thinks", () => {
+  assert.deepEqual(chooseThinking({ asked: "low", session: "high", reasoning: true }), { level: "low", why: "--thinking" });
+  assert.equal(chooseThinking({ session: "medium", configured: "off", reasoning: true }).level, "medium");
+  assert.equal(chooseThinking({ configured: "off", reasoning: true }).level, "off");
+  assert.deepEqual(chooseThinking({ reasoning: true }), { level: "high", why: "the benches' level" });
+  assert.equal(chooseThinking({ reasoning: false }).level, null);
+});
+
+test("whether a model thinks, and its short description", () => {
+  const p = { ollama: { models: [{ id: "ink", reasoning: true, contextWindow: 131072, input: ["text", "image"] }, { id: "plain" }] } };
+  assert.equal(thinks(p, "ollama/ink"), true);
+  assert.equal(thinks(p, "ollama/plain"), false);
+  assert.equal(thinks(p, "other/x"), false);
+  assert.equal(describe(p.ollama.models[0]), "128k, thinks, reads images");
+  assert.equal(describe(p.ollama.models[1]), "");
+});

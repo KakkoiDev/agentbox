@@ -41,21 +41,29 @@ It reinstalls from GitHub into the same place, so it works for either install.
 In a project folder:
 
 ```bash
-agentbox
+agentbox            # the first time: pick a model from a list, and keep it as your default
 ```
 
-- `agentbox -m ollama/qwen3.8:27b` picks a local model.
-- `agentbox -m deepseek/flash -t max` uses DeepSeek's hosted model with thinking at its highest effort (`off`,
-  `high` or `max`).
-- `agentbox -p "make the tests pass"` runs once without the interactive screen; anything agentbox doesn't know goes
-  to pi.
-- `agentbox models` lists the models it can use, and `agentbox doctor` checks your setup, including each Ollama
-  model's context window: GGUF models left at Ollama's 32k default are flagged, with the two lines that raise it.
+Each start prints one line saying what you got: the model and why, the thinking level, the sandbox and the harness parts.
+
+- Models: `agentbox -m nvfp4` (any part of one model's name, or the full `provider/id`), `agentbox use iq3 -t high`
+  to keep a default, `agentbox models` to list them with their window, thinking and pictures (`*` = your default).
+- Sessions: `agentbox -c` goes on with this folder's last session, on the model and thinking level it had;
+  `agentbox -r` picks one of this folder's sessions.
+- Thinking: `-t off|low|medium|high|xhigh`. A model that thinks gets `high` unless you say otherwise: the level the
+  benches measured. `agentbox -m deepseek/flash -t max` uses DeepSeek's hosted model at its highest effort
+  (`off`, `high` or `max`).
+- Sandbox: `--sandbox workspace` (the default: writes only in this folder, network only to the model), `net` (the
+  network too) or `off`.
+- One task, no interactive screen: `agentbox -p "make the tests pass"`. In a script give `-m` (or set a default):
+  without a terminal agentbox never guesses a model. Anything agentbox doesn't know goes to pi.
+- Settings, first one found wins: flags, then (with `-c`/`-r`) the session's, then your defaults, then the built-in ones.
+- `agentbox doctor` checks your setup, including each Ollama model's context window: GGUF models left at Ollama's
+  32k default are flagged, with the two lines that raise it.
 - `agentbox harness -m MODEL` shows what that model gets and the bench result behind each part.
-- `agentbox spent` shows what DeepSeek has cost so far.
-- `agentbox install SOURCE` adds a pi package to agentbox's own pi config.
-- `agentbox report` turns the session you just had in this folder into an issue on agentbench, after you edit it.
-- `agentbox update` installs the latest version.
+- `agentbox spent` shows what DeepSeek has cost so far; `agentbox install SOURCE` adds a pi package to agentbox's own
+  pi config; `agentbox report` turns the session you just had into an issue on agentbench, after you edit it;
+  `agentbox update` installs the latest version.
 
 DeepSeek needs your API key in `~/.config/deepseek/api-key` (`chmod 600`). agentbox starts a small proxy on
 127.0.0.1:8096 that holds the key, logs each request's cost and stops at a $25 cap (set `usd` in

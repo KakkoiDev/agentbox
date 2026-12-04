@@ -9,7 +9,9 @@ import { fileURLToPath } from "node:url";
 import { connect } from "node:net";
 import { createDeepSeekProxy, deepseekPeak, deepseekSpent, deepseekCap, DEEPSEEK_PORT } from "@kakkoidev/ai-core/deepseek";
 import { macSandboxProfile, holdsHome } from "@kakkoidev/ai-core/sandbox";
-import { ollamaModels, ollamaContext, piProviders, unknownModel } from "@kakkoidev/ai-core/providers";
+import { ollamaModels, ollamaContext, ollamaModelInfo, piProviders, unknownModel, resolveModel } from "@kakkoidev/ai-core/providers";
+import { sessionDir, lastSession, thinks, chooseThinking, describe } from "../lib/cli.mjs";
+import { createInterface } from "node:readline/promises";
 import { harnessFor, HARNESS_PROFILES } from "@kakkoidev/ai-core/harness";
 
 const PKG = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -35,12 +37,18 @@ const PARTS = {
 const HELP = `agentbox ${VERSION}: the pi coding agent in a macOS sandbox, set up for the model you give it
 
   agentbox [options] [pi arguments]      open pi in the current folder
-    -m, --model provider/id              e.g. ollama/qwen3.8:27b or deepseek/flash (default: config, else the first Ollama model)
-    -t, --thinking level                 pi's thinking level (deepseek/flash: off, high or max)
-    --net                                let the agent reach the network, not only its model
+    -m, --model NAME                     provider/id, or any part of one name: -m nvfp4, -m iq3, -m flash
+                                         (default: your default model; with none, a list to pick from)
+    -t, --thinking level                 off, minimal, low, medium, high, xhigh (default: high for a model that
+                                         thinks, the level the benches measured; deepseek/flash: off, high or max)
+    -c, --continue                       go on with this folder's last session, with its model and thinking level
+    -r, --resume                         pick one of this folder's sessions (its last session's model is used)
+    -p "task"                            run one task and print the answer, without the interactive screen
+    --sandbox workspace|net|off          workspace (default): writes only in this folder, network only to the model;
+                                         net: the network too (same as --net); off: no sandbox (same as --no-sandbox)
     --allow-home                         allow running in your home folder itself
-    --no-sandbox                         run pi without the sandbox
-  agentbox models                        the models it can use
+  agentbox models                        the models it can use (* = your default)
+  agentbox use NAME [-t level]           make a model (and thinking level) your default
   agentbox harness -m MODEL [--json]     what a run with that model gets, and the bench result behind each part
   agentbox doctor                        check the setup
   agentbox proxy                         serve the DeepSeek proxy on 127.0.0.1:${DEEPSEEK_PORT} (started for you when needed)
@@ -48,6 +56,10 @@ const HELP = `agentbox ${VERSION}: the pi coding agent in a macOS sandbox, set u
   agentbox install SOURCE                add a pi package to agentbox's own pi config
   agentbox update                        install the latest agentbox from GitHub (same place as this one)
   agentbox report [--repo owner/name]    turn this folder's last session into an issue on agentbench (you edit it first)
+
+Settings, first one found wins: the flags, then (with -c or -r) the session's model and thinking level, then your
+defaults (agentbox use, or the config file), then: thinking high for a model that thinks; with no model and a terminal,
+a list to pick from.
 
 The sandbox: writes only in the current folder, agentbox's state and a private temp folder; no other reads in your
 home folder (except git's config and where pi and node are installed); never ~/.ssh, ~/.aws, keychains or API keys;
@@ -69,13 +81,22 @@ function parse(argv) {
     if (x === "-m" || x === "--model") a.model = argv[++i];
     else if (x === "-t" || x === "--thinking") a.thinking = argv[++i];
     else if (x === "--net") a.net = true;
+    else if (x === "--sandbox") {   // named after what it allows, as Codex's --sandbox (2026-12-04)
+      const v = argv[++i];
+      if (v === "net") a.net = true;
+      else if (v === "off") a.noSandbox = true;
+      else if (v !== "workspace") a.badSandbox = v ?? "";
+    }
     else if (x === "--allow-home") a.allowHome = true;
     else if (x === "--no-sandbox") a.noSandbox = true;
     else if (x === "--json") a.json = true;
     else if (x === "--repo") a.repo = argv[++i];
     else if (x === "-h" || x === "--help") a.help = true;
     else if (x === "--version") a.version = true;
-    else a.rest.push(x);
+    else {
+      if (x === "-c" || x === "--continue" || x === "-r" || x === "--resume") a.cont = true;
+      a.rest.push(x);
+    }
   }
   return a;
 }
@@ -86,9 +107,9 @@ async function writePiConfig(model) {
   const mj = join(PI_HOME, "models.json");
   const cfg = existsSync(mj) ? JSON.parse(readFileSync(mj, "utf8")) : {};
   const ollama = await ollamaModels(OLLAMA);
-  const contexts = {};
-  if (model?.startsWith("ollama/")) contexts[model.slice(7)] = await ollamaContext(model.slice(7), OLLAMA);
-  cfg.providers = { ...(cfg.providers ?? {}), ...piProviders({ ollamaUrl: OLLAMA, ollama, contexts, deepseekPort: DEEPSEEK_PORT }) };
+  // each model's window, whether it thinks and reads images (2026-12-04: without them pi ran Inkling without thinking)
+  const info = Object.fromEntries(await Promise.all(ollama.map(async (id) => [id, (await ollamaModelInfo(id, OLLAMA)) ?? {}])));
+  cfg.providers = { ...(cfg.providers ?? {}), ...piProviders({ ollamaUrl: OLLAMA, ollama, info, deepseekPort: DEEPSEEK_PORT }) };
   writeFileSync(mj, JSON.stringify(cfg, null, 1));
   const st = join(PI_HOME, "settings.json");
   const s = existsSync(st) ? JSON.parse(readFileSync(st, "utf8")) : {};
@@ -115,6 +136,37 @@ async function ensureProxy() {
   die(`the DeepSeek proxy did not start: see ${join(STATE, "proxy.log")}`);
 }
 
+/** The full name for a short model name, or stop with the candidates. */
+function resolved(name, cfg) {
+  const r = resolveModel(name, cfg.providers);
+  if (r.error) die(r.error + " (agentbox models lists them)");
+  return r.model;
+}
+
+const modelList = (cfg) => Object.entries(cfg.providers ?? {}).flatMap(([p, v]) => (v.models ?? []).map((m) => ({ name: `${p}/${m.id}`, m })));
+
+/** First run without a default: list the models, let the person pick one, and offer to keep it as the default. */
+async function pickModel(cfg) {
+  const list = modelList(cfg);
+  if (!list.length) die("no models: start Ollama (or add a DeepSeek key) and try again");
+  console.error("agentbox: which model? (agentbox use NAME sets a default; -m NAME picks one for a run)");
+  list.forEach((x, i) => console.error(`  ${String(i + 1).padStart(2)}  ${x.name}${describe(x.m) ? `   (${describe(x.m)})` : ""}`));
+  const rl = createInterface({ input: process.stdin, output: process.stderr });
+  try {
+    const ans = (await rl.question(`number or name [1]: `)).trim();
+    const n = Number(ans || "1");
+    const model = Number.isInteger(n) && n >= 1 && n <= list.length ? list[n - 1].name : resolved(ans, cfg);
+    if (!/^n/i.test((await rl.question(`make ${model} your default? [Y/n] `)).trim())) saveConfig({ model });
+    return model;
+  } finally { rl.close(); }
+}
+
+function saveConfig(patch) {
+  mkdirSync(dirname(CONFIG), { recursive: true });
+  writeFileSync(CONFIG, JSON.stringify({ ...config(), ...patch }, null, 2) + "\n");
+  console.error(`agentbox: saved ${Object.entries(patch).map(([k, v]) => `${k} ${v}`).join(", ")} in ${CONFIG}`);
+}
+
 /** The folder a tool is installed in, so the sandbox lets it read its own files when they live in your home. */
 function installRoot(exe) {
   const p = which(exe);
@@ -135,14 +187,22 @@ function extensionsFor(model, extra = []) {
 }
 
 async function run(a) {
+  if (a.badSandbox !== undefined) die(`--sandbox takes workspace (the default: writes here only, network to the model only), net (the network too) or off, not "${a.badSandbox}"`);
   if (process.platform !== "darwin") die("agentbox needs macOS (sandbox-exec)");
   if (!which("pi")) die("pi is not installed (the pi coding agent, 1.1 or later)");
   const user = config();
   const work = realpathSync(process.cwd());
   if (!a.allowHome && holdsHome(work, HOME)) die(`${work} holds your whole home folder; run agentbox in a project folder (or pass --allow-home)`);
-  const model = a.model || user.model || (await ollamaModels(OLLAMA)).map((m) => `ollama/${m}`)[0];
-  if (!model?.includes("/")) die("no model: pass --model provider/id (agentbox models lists them)");
-  const cfg = await writePiConfig(model);
+  const cfg = await writePiConfig();
+  const session = a.cont && !a.model ? lastSession(sessionDir(PI_HOME, work)) : null;
+  let model, from;
+  if (a.model) { model = resolved(a.model, cfg); from = "--model"; }
+  else if (session) { model = session.model; from = "this folder's last session"; }
+  else if (user.model) { model = resolved(user.model, cfg); from = "your default"; }
+  else if (process.stdin.isTTY && process.stderr.isTTY) { model = await pickModel(cfg); from = "picked"; }
+  // no terminal to ask in (a script): never guess (the newest Ollama model changes whenever one is edited)
+  else die("no model: pass -m NAME, or set a default once with agentbox use NAME (agentbox models lists them)");
+  if (!model) die("no model: pass --model NAME (agentbox models lists them)");
   const bad = unknownModel(cfg.providers, model);   // pi would quietly run a similar-named model instead
   if (bad) die(bad);
   const provider = model.split("/")[0];
@@ -150,8 +210,13 @@ async function run(a) {
     await ensureProxy();
     if (deepseekPeak()) console.error("agentbox: DeepSeek peak hours (01-04 and 06-10 UTC, Mon-Fri): prices are doubled now");
   }
-  const thinking = a.thinking || user.thinking;
+  const t = chooseThinking({ asked: a.thinking, session: session?.thinking, configured: user.thinking, reasoning: thinks(cfg.providers, model) });
+  const thinking = t.level;
   const exts = extensionsFor(model, user.extensions ?? []);
+  // one line on what this run is: the model and why, thinking, the sandbox, the harness parts
+  console.error(`agentbox ${VERSION}: ${model} (${from})` + (thinking ? `, thinking ${thinking} (${t.why})` : "") +
+    (a.noSandbox ? ", NO sandbox" : `, sandbox: writes here only, network ${a.net || user.net ? "on" : "to the model only"}`) +
+    (exts.length ? `, harness: ${exts.map((e) => e.part).join(", ")}` : "") + (session ? `\n  continuing ${session.file}` : ""));
   const tmp = join(STATE, "tmp", String(process.pid));
   mkdirSync(tmp, { recursive: true });
   const cmd = ["pi", "--model", model, ...(thinking ? ["--thinking", thinking] : []), ...exts.flatMap((e) => ["-e", e.path]), ...a.rest];
@@ -249,14 +314,24 @@ async function report(a) {
 
 async function main(argv) {
   const [cmd, ...rest] = argv;
-  const a = parse(cmd && ["models", "harness", "doctor", "proxy", "spent", "install", "report", "update"].includes(cmd) ? rest : argv);
+  const a = parse(cmd && ["models", "use", "harness", "doctor", "proxy", "spent", "install", "report", "update"].includes(cmd) ? rest : argv);
   if (a.version) return console.log(`agentbox ${VERSION}`);
   if (a.help) return console.log(HELP);
   switch (cmd) {
-    case "models":
-      for (const m of await ollamaModels(OLLAMA)) console.log(`ollama/${m}`);
-      for (const m of piProviders().deepseek.models) console.log(`deepseek/${m.id}` + (m.id === "flash" ? "   (follows --thinking off|high|max)" : ""));
+    case "models": {
+      const cfg = await writePiConfig(), def = config().model ? resolveModel(config().model, cfg.providers).model : null;
+      for (const { name, m } of modelList(cfg)) {
+        const note = [describe(m), name === "deepseek/flash" ? "follows --thinking off|high|max" : ""].filter(Boolean).join("; ");
+        console.log(`${name === def ? "*" : " "} ${name}${note ? `   (${note})` : ""}`);
+      }
       return;
+    }
+    case "use": {
+      const name = a.rest[0];
+      if (!name) die("use needs a model: agentbox use NAME [-t level]");
+      const model = resolved(name, await writePiConfig());
+      return saveConfig({ model, ...(a.thinking ? { thinking: a.thinking } : {}) });
+    }
     case "harness": {
       if (!a.model) die("harness needs --model");
       const exts = extensionsFor(a.model, config().extensions ?? []);
