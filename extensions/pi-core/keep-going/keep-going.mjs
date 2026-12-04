@@ -24,9 +24,9 @@ export const LENGTH_NUDGE = "Your last turn ran out of output space before you a
 
 export const CARRY = 4000;   // characters of the cut turn's thinking that go back with the note (0 = none)
 
-export function lengthNote(thinking, carry = CARRY) {
+export function lengthNote(thinking, carry = CARRY, lead = LENGTH_NUDGE) {
   const tail = carry > 0 ? String(thinking || "").trim().slice(-carry).trim() : "";
-  return tail ? `${LENGTH_NUDGE}\n\nWhere your thinking had got to when it was cut (its last part):\n<thinking-so-far>\n${tail}\n</thinking-so-far>\nPick up from there and act: do not read the files again unless you must.` : LENGTH_NUDGE;
+  return tail ? `${lead}\n\nWhere your thinking had got to when it was cut (its last part):\n<thinking-so-far>\n${tail}\n</thinking-so-far>\nPick up from there and act: do not read the files again unless you must.` : lead;
 }
 
 // 2026-12-04 (bench failure review): Inkling 3-bit on agentic-v6 regex-engine probed Python's re module for 4 hours, 41
@@ -37,6 +37,17 @@ export const DRAFT_AFTER = 20;
 export const draftNote = n => `[keep-going] ${n} tool calls so far and nothing written yet. If this task asks for code or files, ` +
   "write a first version into the file now (a rough draft is fine), run the tests, then improve it. Probing more will not " +
   "settle what a running draft shows you.";
+
+// 2026-12-05 (auto-harness a0 review): Inkling 2 Mini 3-bit on MLX (~9 tokens/s) spent 1855-1875 s of a 2400 s task in
+// ONE thinking turn (16k tokens, cut at the output limit) on two agentic-v4 tasks; the length note above came with ~9
+// minutes left, and both timed out at 1/11 and 1/13 hidden tests with nothing written. On a slow model the output limit
+// is a time sink, so a turn that has only thought (no tool call, no answer text) for TURN_SECONDS is stopped and gets
+// the same note with the end of its thinking. Counted with the length notes (maxNudges). Fast models reach the output
+// limit long before this, so it only changes slow ones.
+export const TURN_SECONDS = 600;
+export const TIME_NUDGE = "Your last turn thought for a long time without acting, so it was stopped and nothing from it " +
+  "reached the files. Do not start planning again. Take the next concrete step now with a tool: write the code you have in " +
+  "mind into the file (a rough draft is fine), run the tests, then fix what fails.";
 
 export const RULES = {
   budget: "## Thinking budget\nThink at most about 300 words before each action. Long thinking is wasted: you lose it " +
@@ -56,6 +67,9 @@ export function options(env = process.env) {
     carry: Number.isFinite(Number(env.PI_KEEP_GOING_CARRY)) && env.PI_KEEP_GOING_CARRY !== undefined && env.PI_KEEP_GOING_CARRY !== "" ? Number(env.PI_KEEP_GOING_CARRY) : CARRY,
     rules: (env.PI_KEEP_GOING_RULES ?? "auto").trim(),   // auto (by model) | off | a comma list of rule names
     draftAfter: Number.isFinite(Number(env.PI_KEEP_GOING_DRAFT_AFTER)) && env.PI_KEEP_GOING_DRAFT_AFTER ? Number(env.PI_KEEP_GOING_DRAFT_AFTER) : DRAFT_AFTER,   // 0 = off
+    // seconds a turn may only think before it is stopped and told to act (0 = off)
+    turnMs: (env.PI_KEEP_GOING_TURN_SECONDS !== undefined && env.PI_KEEP_GOING_TURN_SECONDS !== "" && Number(env.PI_KEEP_GOING_TURN_SECONDS) >= 0
+      ? Number(env.PI_KEEP_GOING_TURN_SECONDS) : TURN_SECONDS) * 1000,
   };
 }
 
@@ -67,14 +81,39 @@ export function rulesFor(model, opts = options()) {
 
 const modelId = ctx => ctx?.model?.id ?? ctx?.model?.name ?? "";
 
-export function installKeepGoing(pi, opts = options()) {
+export function installKeepGoing(pi, opts = options(), { now = () => Date.now() } = {}) {
   let lastStop = null, lastThinking = "", nudges = 0, calls = 0, wrote = false, drafts = 0;
+  let turnStart = null, acting = false, streamed = "", cut = false, resending = false;
   pi.on("agent_start", () => { lastStop = null; });
   pi.on("before_agent_start", (event, ctx) => {
-    nudges = 0; calls = 0; wrote = false; drafts = 0;
+    if (resending) resending = false;   // keep-going's own follow-up: the same task, same counts
+    else { nudges = 0; calls = 0; wrote = false; drafts = 0; }
     const rules = rulesFor(modelId(ctx), opts);
     if (!rules.length || typeof event?.systemPrompt !== "string") return undefined;
     return { systemPrompt: `${event.systemPrompt}\n\n${rules.map(r => RULES[r]).join("\n\n")}` };
+  });
+  // The turn-time cut: a turn that has streamed only thinking for opts.turnMs is aborted (agent_settled sends the note).
+  pi.on("message_start", event => {
+    if (event?.message?.role !== "assistant") return;
+    turnStart = now(); acting = false; streamed = "";
+  });
+  pi.on("message_update", (event, ctx) => {
+    const s = event?.assistantMessageEvent;
+    if (!s || cut || turnStart === null) return;
+    if (s.type === "thinking_delta" && typeof s.delta === "string") {
+      if (opts.carry > 0) streamed = (streamed + s.delta).slice(-opts.carry);
+    } else if (/^(toolcall|text)_/.test(s.type || "")) acting = true;
+    if (acting || !opts.turnMs || nudges >= opts.maxNudges || now() - turnStart < opts.turnMs) return;
+    cut = true;
+    try { ctx?.abort?.(); } catch {}
+  });
+  pi.on("agent_settled", event => {
+    if (!cut) return;
+    cut = false; turnStart = null;
+    if (!event?.aborted) return;
+    nudges++; lastStop = null; resending = true;
+    const content = lengthNote(streamed, opts.carry, TIME_NUDGE); streamed = ""; lastThinking = "";
+    pi.sendUserMessage?.(content);
   });
   pi.on("message_end", event => {
     if (event?.message?.role !== "assistant") return;

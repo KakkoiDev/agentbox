@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { installKeepGoing, options, rulesFor, lengthNote, LENGTH_NUDGE, RULES, CARRY, DRAFT_AFTER } from "../keep-going.mjs";
+import { installKeepGoing, options, rulesFor, lengthNote, LENGTH_NUDGE, RULES, CARRY, DRAFT_AFTER, TURN_SECONDS, TIME_NUDGE } from "../keep-going.mjs";
 
 function fakePi() {
   const handlers = {};
@@ -79,6 +79,51 @@ test("after DRAFT_AFTER tool calls with nothing written, a tool result asks for 
   for (let i = 1; i <= DRAFT_AFTER * 3; i++) { const r = call(); if (r) notes.push([i, r.content.at(-1).text]); }
   assert.deepEqual(notes.map(n => n[0]), [DRAFT_AFTER, DRAFT_AFTER * 2]);
   assert.match(notes[0][1], /write a first version/);
+});
+
+test("a turn that only thinks for TURN_SECONDS is stopped and told to act, with the end of its thinking", () => {
+  let t = 0; const sent = [];
+  const pi = fakePi(); pi.sendUserMessage = text => sent.push(text);
+  installKeepGoing(pi, options({}), { now: () => t });
+  pi.fire("before_agent_start", { systemPrompt: "base" }, ctx("inkling-2-mini-mlx-3bit"));
+  for (let i = 1; i < DRAFT_AFTER; i++) pi.fire("tool_result", { toolName: "bash", content: [] });
+  const c = { abort() { this.aborted = true; } };
+  const think = delta => pi.fire("message_update", { assistantMessageEvent: { type: "thinking_delta", delta } }, c);
+  pi.fire("message_start", { message: { role: "assistant" } });
+  think("PLAN: a recursive-descent parser. "); t = (TURN_SECONDS - 1) * 1000; think("still thinking");
+  assert.equal(c.aborted, undefined, "not before the limit");
+  t = TURN_SECONDS * 1000 + 1; think(" NEXT: write it.");
+  assert.equal(c.aborted, true);
+  pi.fire("message_end", { message: { role: "assistant", stopReason: "aborted", content: [] } });
+  assert.equal(pi.fire("agent_before_settle", { outcome: "aborted", entries: [] }), undefined, "no second note");
+  pi.fire("agent_settled", { aborted: true });
+  assert.equal(sent.length, 1);
+  assert.ok(sent[0].startsWith(TIME_NUDGE));
+  assert.match(sent[0], /NEXT: write it\.\n<\/thinking-so-far>/);
+  // the follow-up is the same task: the tool-call count goes on (the next call is number DRAFT_AFTER)
+  pi.fire("before_agent_start", { systemPrompt: "base" }, ctx("inkling-2-mini-mlx-3bit"));
+  assert.match(pi.fire("tool_result", { toolName: "bash", content: [] }).content.at(-1).text, /write a first version/);
+  pi.fire("before_agent_start", { systemPrompt: "base" }, ctx("inkling-2-mini-mlx-3bit"));   // a new task resets it
+  assert.equal(pi.fire("tool_result", { toolName: "bash", content: [] }), undefined);
+});
+
+test("the turn-time cut leaves turns that act, turns under the limit, and the off switch alone", () => {
+  for (const [env, events] of [
+    [{}, [{ type: "thinking_delta", delta: "a" }, { type: "toolcall_start" }]],
+    [{}, [{ type: "text_delta", delta: "answer" }]],
+    [{ PI_KEEP_GOING_TURN_SECONDS: "0" }, [{ type: "thinking_delta", delta: "a" }]],
+  ]) {
+    let t = 0; const pi = fakePi(); pi.sendUserMessage = () => assert.fail("no note");
+    installKeepGoing(pi, options(env), { now: () => t });
+    pi.fire("before_agent_start", { systemPrompt: "base" }, ctx("m"));
+    const c = { abort() { this.aborted = true; } };
+    pi.fire("message_start", { message: { role: "assistant" } });
+    for (const e of events) pi.fire("message_update", { assistantMessageEvent: e }, c);
+    t = TURN_SECONDS * 5000; pi.fire("message_update", { assistantMessageEvent: { type: "thinking_delta", delta: "more" } }, c);
+    assert.equal(c.aborted, undefined);
+    pi.fire("agent_settled", { aborted: false });
+  }
+  assert.equal(options({ PI_KEEP_GOING_TURN_SECONDS: "300" }).turnMs, 300000);
 });
 
 test("no draft note once something was written, or when turned off", () => {
