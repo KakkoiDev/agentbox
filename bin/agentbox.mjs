@@ -36,26 +36,33 @@ const PARTS = {
 
 const HELP = `agentbox ${VERSION}: the pi coding agent in a macOS sandbox, set up for the model you give it
 
-  agentbox [options] [pi arguments]      open pi in the current folder
-    -m, --model NAME                     provider/id, or any part of one name: -m nvfp4, -m iq3, -m flash
-                                         (default: your default model; with none, a list to pick from)
-    -t, --thinking level                 off, minimal, low, medium, high, xhigh (default: high for a model that
-                                         thinks, the level the benches measured; deepseek/flash: off, high or max)
-    -c, --continue                       go on with this folder's last session, with its model and thinking level
-    -r, --resume                         pick one of this folder's sessions (its last session's model is used)
-    -p "task"                            run one task and print the answer, without the interactive screen
-    --sandbox workspace|net|off          workspace (default): writes only in this folder, network only to the model;
-                                         net: the network too (same as --net); off: no sandbox (same as --no-sandbox)
-    --allow-home                         allow running in your home folder itself
-  agentbox models                        the models it can use (* = your default)
-  agentbox use NAME [-t level]           make a model (and thinking level) your default
-  agentbox harness -m MODEL [--json]     what a run with that model gets, and the bench result behind each part
-  agentbox doctor                        check the setup
-  agentbox proxy                         serve the DeepSeek proxy on 127.0.0.1:${DEEPSEEK_PORT} (started for you when needed)
-  agentbox spent                         what DeepSeek has cost so far
-  agentbox install SOURCE                add a pi package to agentbox's own pi config
-  agentbox update                        install the latest agentbox from GitHub (same place as this one)
-  agentbox report [--repo owner/name]    turn this folder's last session into an issue on agentbench (you edit it first)
+Start (in a project folder):
+  agentbox                         open pi here (the first time: pick a model from a list)
+  agentbox "fix the failing test"  open pi with a first message
+  agentbox -p "make the tests pass"  run one task, print the answer, exit
+  agentbox -c                      go on with this folder's last session (same model and thinking level)
+  agentbox -r                      pick one of this folder's sessions
+
+Options:
+  -m, --model NAME          provider/id, or any part of one name: -m nvfp4, -m iq3, -m flash
+  -t, --thinking LEVEL      off, minimal, low, medium, high, xhigh (default: high for a model that thinks;
+                            deepseek/flash: off, high or max)
+  --sandbox MODE            workspace (default: writes only here, network only to the model), net, or off
+  --allow-home              allow running in your home folder itself
+  anything else             goes to pi (pi --help lists its options)
+
+Models:
+  agentbox models           the models, with window, thinking and pictures (* = your default); also: list, ls
+  agentbox use [NAME]       make a model your default (no NAME: pick from the list); -t LEVEL keeps a thinking level
+  agentbox harness -m NAME  what a run with that model gets, and the bench result behind each part
+
+Setup and more:
+  agentbox doctor           check the setup (pi, Ollama, each model's context window, DeepSeek key)
+  agentbox update           install the latest agentbox
+  agentbox install SOURCE   add a pi package to agentbox's own pi config
+  agentbox report           turn this folder's last session into an issue on agentbench (you edit it first)
+  agentbox spent | proxy    DeepSeek's cost so far | serve its proxy on 127.0.0.1:${DEEPSEEK_PORT} (started for you)
+  agentbox help [COMMAND]   this help, or more on one command: agentbox help use
 
 Settings, first one found wins: the flags, then (with -c or -r) the session's model and thinking level, then your
 defaults (agentbox use, or the config file), then: thinking high for a model that thinks; with no model and a terminal,
@@ -67,6 +74,46 @@ network only to the model's port. Config (optional): ${CONFIG}
   {"model": "ollama/qwen3.8:27b", "thinking": "off", "extensions": ["coding-boost"], "net": false, "issues": true}
   "issues": false (or AGENTBOX_ISSUES=off) never files issues: \`agentbox report\` refuses, and bench runs made
   through this agentbox are skipped by agentbench's bench_issues.py.`;
+
+// More on one command: agentbox help NAME (2026-12-04: "add model list and help menu")
+const TOPICS = {
+  models: `agentbox models   (also: agentbox list, agentbox ls)
+  Every model agentbox can use: Ollama's (what \`ollama list\` shows) and DeepSeek's. Each line gives its context
+  window, whether it thinks and whether it reads images; * marks your default. Use a model by any part of its name
+  that only it has: agentbox -m nvfp4, agentbox use iq3.`,
+  use: `agentbox use [NAME] [-t LEVEL]
+  Make a model (and a thinking level) your default, kept in ${CONFIG}.
+  agentbox use iq3            a model by part of its name
+  agentbox use iq3 -t medium  with a thinking level
+  agentbox use                pick from the list`,
+  sessions: `Sessions are kept per folder (in agentbox's own pi config, not ~/.pi).
+  agentbox -c   go on with this folder's last session, on the model and thinking level it had
+  agentbox -r   pick a session of this folder (pi shows the list)
+  -m or -t with -c set the model or thinking level anyway.`,
+  sandbox: `--sandbox workspace | net | off
+  workspace (default)  writes only in this folder, agentbox's state and a temp folder; network only to the model
+  net                  the same, with the network (also: --net)
+  off                  no sandbox: the agent can read and write anything you can (also: --no-sandbox)`,
+  harness: `agentbox harness -m NAME [--json]
+  The parts (pi extensions) a run with that model gets, and the bench result behind each. They come from bench
+  results (ai-core's harness profiles), so they change only when a bench shows a gain.`,
+  doctor: `agentbox doctor
+  Checks sandbox-exec, pi, node, Ollama, the DeepSeek key and proxy, and each Ollama model's context window (a GGUF
+  model left at Ollama's 32k default is flagged, with the two lines that raise it).`,
+};
+TOPICS.list = TOPICS.ls = TOPICS.model = TOPICS.models;
+TOPICS.continue = TOPICS.resume = TOPICS.sessions;
+
+const COMMANDS = ["help", "models", "use", "harness", "doctor", "proxy", "spent", "install", "report", "update"];
+const ALIASES = { list: "models", ls: "models", model: "models" };
+
+function editDistance(a, b) {
+  const d = Array.from({ length: a.length + 1 }, (_, i) => [i, ...Array(b.length).fill(0)]);
+  for (let j = 1; j <= b.length; j++) d[0][j] = j;
+  for (let i = 1; i <= a.length; i++) for (let j = 1; j <= b.length; j++)
+    d[i][j] = Math.min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+  return d[a.length][b.length];
+}
 
 const issuesOn = () => !/^(0|off|false|no)$/i.test(process.env.AGENTBOX_ISSUES ?? "") && config().issues !== false;
 const die = (m) => { console.error(`agentbox: ${m}`); process.exit(1); };
@@ -146,18 +193,22 @@ function resolved(name, cfg) {
 const modelList = (cfg) => Object.entries(cfg.providers ?? {}).flatMap(([p, v]) => (v.models ?? []).map((m) => ({ name: `${p}/${m.id}`, m })));
 
 /** First run without a default: list the models, let the person pick one, and offer to keep it as the default. */
-async function pickModel(cfg) {
+async function pickModel(cfg, { save = false } = {}) {
   const list = modelList(cfg);
   if (!list.length) die("no models: start Ollama (or add a DeepSeek key) and try again");
   console.error("agentbox: which model? (agentbox use NAME sets a default; -m NAME picks one for a run)");
-  list.forEach((x, i) => console.error(`  ${String(i + 1).padStart(2)}  ${x.name}${describe(x.m) ? `   (${describe(x.m)})` : ""}`));
+  const def = config().model ? resolveModel(config().model, cfg.providers).model : null;
+  list.forEach((x, i) => console.error(`${x.name === def ? "*" : " "} ${String(i + 1).padStart(2)}  ${x.name}${describe(x.m) ? `   (${describe(x.m)})` : ""}`));
   const rl = createInterface({ input: process.stdin, output: process.stderr });
   try {
     const ans = (await rl.question(`number or name [1]: `)).trim();
     const n = Number(ans || "1");
     const model = Number.isInteger(n) && n >= 1 && n <= list.length ? list[n - 1].name : resolved(ans, cfg);
-    if (!/^n/i.test((await rl.question(`make ${model} your default? [Y/n] `)).trim())) saveConfig({ model });
+    if (save || !/^n/i.test((await rl.question(`make ${model} your default? [Y/n] `)).trim())) saveConfig({ model });
     return model;
+  } catch (e) {
+    if (e?.name === "AbortError" || e?.code === "ABORT_ERR") die("cancelled: no model chosen");   // Ctrl+D or Ctrl+C
+    throw e;
   } finally { rl.close(); }
 }
 
@@ -313,11 +364,23 @@ async function report(a) {
 }
 
 async function main(argv) {
-  const [cmd, ...rest] = argv;
-  const a = parse(cmd && ["models", "use", "harness", "doctor", "proxy", "spent", "install", "report", "update"].includes(cmd) ? rest : argv);
+  let [cmd, ...rest] = argv;
+  cmd = ALIASES[cmd] ?? cmd;
+  const a = parse(cmd && COMMANDS.includes(cmd) ? rest : argv);
   if (a.version) return console.log(`agentbox ${VERSION}`);
   if (a.help) return console.log(HELP);
+  // one bare word close to a command is a typo, not a task for the model (agentbox modles started a whole session)
+  if (cmd && !COMMANDS.includes(cmd) && argv.length === 1 && /^[a-z]+$/.test(cmd)) {
+    const near = [...COMMANDS, ...Object.keys(ALIASES)].find((c) => editDistance(c, cmd) <= 2);
+    if (near) die(`did you mean "agentbox ${ALIASES[near] ?? near}"? (to send "${cmd}" to the model: agentbox -- ${cmd})`);
+  }
   switch (cmd) {
+    case "help": {
+      const topic = a.rest[0];
+      if (!topic) return console.log(HELP);
+      if (TOPICS[topic]) return console.log(TOPICS[topic]);
+      return die(`no help on "${topic}"; topics: models, use, sessions, sandbox, harness, doctor`);
+    }
     case "models": {
       const cfg = await writePiConfig(), def = config().model ? resolveModel(config().model, cfg.providers).model : null;
       for (const { name, m } of modelList(cfg)) {
@@ -327,10 +390,13 @@ async function main(argv) {
       return;
     }
     case "use": {
-      const name = a.rest[0];
-      if (!name) die("use needs a model: agentbox use NAME [-t level]");
-      const model = resolved(name, await writePiConfig());
-      return saveConfig({ model, ...(a.thinking ? { thinking: a.thinking } : {}) });
+      const name = a.rest[0], cfg = await writePiConfig();
+      if (!name) {   // no name: the list to pick from (it saves the choice)
+        if (!process.stdin.isTTY) die("use needs a model: agentbox use NAME [-t level]");
+        const model = await pickModel(cfg, { save: true });
+        return a.thinking ? saveConfig({ thinking: a.thinking }) : undefined;
+      }
+      return saveConfig({ model: resolved(name, cfg), ...(a.thinking ? { thinking: a.thinking } : {}) });
     }
     case "harness": {
       if (!a.model) die("harness needs --model");

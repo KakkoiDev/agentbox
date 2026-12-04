@@ -47,7 +47,10 @@ agentbox            # the first time: pick a model from a list, and keep it as y
 Each start prints one line saying what you got: the model and why, the thinking level, the sandbox and the harness parts.
 
 - Models: `agentbox -m nvfp4` (any part of one model's name, or the full `provider/id`), `agentbox use iq3 -t high`
-  to keep a default, `agentbox models` to list them with their window, thinking and pictures (`*` = your default).
+  to keep a default (`agentbox use` alone: pick from a list), `agentbox models` (or `list`, `ls`) to list them with
+  their window, thinking and pictures (`*` = your default).
+- Help: `agentbox help`, or `agentbox help use` (also `models`, `sessions`, `sandbox`, `harness`, `doctor`). A single
+  word close to a command (`agentbox modles`) gets a "did you mean" instead of starting a session.
 - Sessions: `agentbox -c` goes on with this folder's last session, on the model and thinking level it had;
   `agentbox -r` picks one of this folder's sessions.
 - Thinking: `-t off|low|medium|high|xhigh`. A model that thinks gets `high` unless you say otherwise: the level the
