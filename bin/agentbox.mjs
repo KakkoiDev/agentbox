@@ -2,6 +2,7 @@
 // agentbox: open the pi coding agent in the current folder, inside a macOS sandbox, set up for the model you give it.
 // What each model gets comes from bench results (ai-core's harness profiles, measured with agentbench).
 import { spawn, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync, realpathSync, openSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -285,13 +286,15 @@ async function run(a) {
   const tmp = join(STATE, "tmp", String(process.pid));
   mkdirSync(tmp, { recursive: true });
   const cmd = ["pi", "--model", model, ...(thinking ? ["--thinking", thinking] : []), ...exts.flatMap((e) => ["-e", e.path]), ...a.rest];
-  const env = { ...process.env, PI_CODING_AGENT_DIR: PI_HOME, TMPDIR: tmp + "/" };
+  // the repo-graph part keeps its graph in agentbox's state (writable in the sandbox), one per project folder
+  const env = { ...process.env, PI_CODING_AGENT_DIR: PI_HOME, TMPDIR: tmp + "/",
+    AGENTBOX_GRAPH_DIR: process.env.AGENTBOX_GRAPH_DIR || join(STATE, "graphs", createHash("sha256").update(work).digest("hex").slice(0, 16)) };
   let argv = cmd;
   if (a.noSandbox) console.error("agentbox: no sandbox: the agent can read and write anything you can");
   else {
     const cache = realpathSync(spawnSync("getconf", ["DARWIN_USER_CACHE_DIR"], { encoding: "utf8" }).stdout.trim() || tmp);
     const readable = [PKG, installRoot("pi"), installRoot("node"), join(HOME, ".local/share/uv/python"), join(HOME, ".gitconfig"),
-      join(HOME, ".config/git"), ...exts.map((e) => dirname(e.path))].filter(Boolean);
+      join(HOME, ".config/git"), join(HOME, ".local/share/agentbox-tools"), ...exts.map((e) => dirname(e.path))].filter(Boolean);
     const prof = join(tmp, "sandbox.sb");
     writeFileSync(prof, macSandboxProfile({ home: HOME, writable: [work, STATE], readable, tmp, cache,
       port: portOf(cfg, provider) ?? null, net: a.net || user.net }));
@@ -460,7 +463,10 @@ async function main(argv) {
     case "report":
       return report(a);
     case "build":
-      return buildCmd(a, { self: fileURLToPath(import.meta.url), compaction: PARTS["codex-compaction"], config });
+      return buildCmd(a, { self: fileURLToPath(import.meta.url), compaction: PARTS["codex-compaction"], config,
+        // the optional tools when their venvs are installed (AGENTBOX_BUILD_TOOLS=0 turns them off)
+        graph: process.env.AGENTBOX_BUILD_TOOLS !== "0" && existsSync(join(HOME, ".local/share/agentbox-tools/graphify-venv/bin/graphify")) ? PARTS["repo-graph"] : null,
+        web: process.env.AGENTBOX_BUILD_TOOLS !== "0" && existsSync(join(HOME, ".local/share/agentbox-tools/web-venv/bin/python")) ? PARTS.web : null });
     case "queue":
       return queueCmd(a, { self: fileURLToPath(import.meta.url), state: STATE, config });
     case "install":
