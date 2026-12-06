@@ -34,6 +34,10 @@ const PARTS = {
   "verify": join(PKG, "extensions/pi-core/verify/index.ts"),
   "async-rewake": join(PKG, "extensions/pi-core/async-rewake/extension/index.ts"),
   "codex-compaction": join(PKG, "extensions/codex-compaction/index.ts"),
+  // optional tools (2026-12-06), on with config "extensions": ["repo-graph", "web"]: a code graph of the project
+  // (graphify) and web search/fetch (ddgs); both need their venv in ~/.local/share/agentbox-tools
+  "repo-graph": join(PKG, "extensions/repo-graph/index.ts"),
+  "web": join(PKG, "extensions/web/index.ts"),
 };
 
 const HELP = `agentbox ${VERSION}: the pi coding agent in a macOS sandbox, set up for the model you give it
@@ -413,7 +417,8 @@ async function main(argv) {
       const exts = extensionsFor(a.model, config().extensions ?? []);
       const out = { model: a.model, thinking: a.thinking ?? null, version: VERSION, profiles: HARNESS_PROFILES.about,
         issues: issuesOn(), extensions: exts, prompts: [], pi_args: exts.flatMap((e) => ["-e", e.path]),
-        build: { main: join(PKG, "lib/build-main.mjs"), compaction: PARTS["codex-compaction"] } };   // agentbench's --harness agentbox-build
+        build: { main: join(PKG, "lib/build-main.mjs"), compaction: PARTS["codex-compaction"] },   // agentbench's --harness agentbox-build
+        tools: { "repo-graph": PARTS["repo-graph"], web: PARTS.web } };   // agentbench's --harness agentbox-graph   // agentbench's --harness agentbox-build
       if (a.json) return console.log(JSON.stringify(out));
       for (const e of exts) console.log(`${e.part}  ${e.path}\n    ${e.why}`);
       return;
