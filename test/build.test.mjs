@@ -29,6 +29,7 @@ function fake(dir, script = {}) {
   const calls = [];
   const append = (f, s) => writeFileSync(join(dir, f), (existsSync(join(dir, f)) ? readFileSync(join(dir, f), "utf8") : "") + s);
   const base = {
+    explore: () => { mkdirSync(join(dir, ".agentbox/build"), { recursive: true }); writeFileSync(join(dir, ".agentbox/build/context.md"), "# mathx\nTests: python3 -m unittest\n"); },
     plan: () => { mkdirSync(join(dir, ".agentbox/build"), { recursive: true }); writeFileSync(join(dir, ".agentbox/build/plan.json"), PLAN([T_ADD])); },
     red: (o) => writeFileSync(join(dir, `test_${o.todo}.py`), TESTS[o.todo]),
     green: (o) => append("mathx.py", CODE[o.todo]),
@@ -49,7 +50,7 @@ test("happy path: plan, red, green, refactor; progress shows the todo done", asy
   const st = await build({ dir, request: "add numbers", agent });
   assert.equal(st.phase, "done");
   assert.deepEqual(st.todos.map((t) => t.state), ["done"]);
-  assert.deepEqual(calls.map((c) => c.phase), ["plan", "judge-plan", "red", "judge-red", "green", "judge-green", "refactor", "judge-final"]);
+  assert.deepEqual(calls.map((c) => c.phase), ["explore", "judge-explore", "plan", "judge-plan", "red", "judge-red", "green", "judge-green", "refactor", "judge-final"]);
   const md = readFileSync(join(dir, ".agentbox/build/PROGRESS.md"), "utf8");
   assert.match(md, /\[x\] t1 add/);
   assert.match(md, /Now: \*\*done\*\*/);
@@ -93,6 +94,7 @@ test("green: changes to the tests are put back and the step tries again", async 
 test("a failed todo skips the todos that need it; the others are built", async () => {
   const dir = project();
   const { agent } = fake(dir, {
+    explore: () => { mkdirSync(join(dir, ".agentbox/build"), { recursive: true }); writeFileSync(join(dir, ".agentbox/build/context.md"), "# mathx\nTests: python3 -m unittest\n"); },
     plan: () => { mkdirSync(join(dir, ".agentbox/build"), { recursive: true }); writeFileSync(join(dir, ".agentbox/build/plan.json"), PLAN([T_ADD, T_MUL, T_NEG])); },
     green: (o) => { if (o.todo !== "t1") writeFileSync(join(dir, "mathx.py"), readFileSync(join(dir, "mathx.py"), "utf8") + CODE[o.todo]); },   // t1 never goes green
   });
@@ -117,6 +119,7 @@ test("an unusable plan file is retried with what was wrong", async () => {
   const dir = project();
   let n = 0;
   const { agent, calls, base } = fake(dir, {
+    explore: () => { mkdirSync(join(dir, ".agentbox/build"), { recursive: true }); writeFileSync(join(dir, ".agentbox/build/context.md"), "# mathx\nTests: python3 -m unittest\n"); },
     plan: () => { mkdirSync(join(dir, ".agentbox/build"), { recursive: true }); if (++n === 1) writeFileSync(join(dir, ".agentbox/build/plan.json"), "{not json"); else base.plan(); },
   });
   const st = await build({ dir, request: "add", agent, opts: { finalReview: false } });
@@ -181,4 +184,29 @@ test("snapshot, changes, restore", () => {
   restore(snap, dir, ["mathx.py", "new.py"]);
   assert.deepEqual(changes(snap, dir), []);
   rmSync(snap, { recursive: true });
+});
+
+test("explore: the map reaches the plan and every step; files it changes are put back; a judge can send it back", async () => {
+  const dir = project();
+  let rounds = 0;
+  const { agent, calls, base } = fake(dir, {
+    explore: (o) => { rounds++; writeFileSync(join(dir, "mathx.py"), "oops"); fake(dir).base.explore(o); },
+    "judge-explore": () => rounds < 2 ? '{"verdict": "revise", "issues": ["name the test command"]}' : '{"verdict": "ok", "issues": []}',
+  });
+  const st = await build({ dir, request: "add numbers", agent });
+  assert.equal(st.phase, "done");
+  assert.equal(calls.filter((c) => c.phase === "explore").length, 2);
+  assert.match(calls.filter((c) => c.phase === "explore")[1].prompt, /name the test command/);
+  assert.match(calls.find((c) => c.phase === "plan").prompt, /How the project works[\s\S]*# mathx/);
+  assert.match(calls.find((c) => c.phase === "red").prompt, /# mathx/);
+  assert.match(calls.find((c) => c.phase === "judge-plan").prompt, /# mathx/);
+  assert.match(readFileSync(join(dir, "mathx.py"), "utf8"), /def add/, "the explore step's edit was undone before green wrote the code");
+  assert.ok(!readFileSync(join(dir, "mathx.py"), "utf8").includes("oops"));
+});
+
+test("explore off: straight to the plan", async () => {
+  const dir = project();
+  const { agent, calls } = fake(dir);
+  await build({ dir, request: "add numbers", agent, opts: { explore: false } });
+  assert.equal(calls[0].phase, "plan");
 });
