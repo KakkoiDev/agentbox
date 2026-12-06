@@ -13,6 +13,7 @@ import { ollamaModels, ollamaContext, ollamaModelInfo, piProviders, unknownModel
 import { sessionDir, lastSession, thinks, chooseThinking, describe } from "../lib/cli.mjs";
 import { createInterface } from "node:readline/promises";
 import { harnessFor, HARNESS_PROFILES } from "@kakkoidev/ai-core/harness";
+import { buildCmd, queueCmd, BUILD_HELP } from "../lib/build-cli.mjs";
 
 const PKG = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const VERSION = JSON.parse(readFileSync(join(PKG, "package.json"), "utf8")).version;
@@ -32,6 +33,7 @@ const PARTS = {
   "coding-boost": join(PKG, "extensions/pi-core/coding-boost/index.ts"),
   "verify": join(PKG, "extensions/pi-core/verify/index.ts"),
   "async-rewake": join(PKG, "extensions/pi-core/async-rewake/extension/index.ts"),
+  "codex-compaction": join(PKG, "extensions/codex-compaction/index.ts"),
 };
 
 const HELP = `agentbox ${VERSION}: the pi coding agent in a macOS sandbox, set up for the model you give it
@@ -55,6 +57,10 @@ Models:
   agentbox models           the models, with window, thinking and pictures (* = your default); also: list, ls
   agentbox use [NAME]       make a model your default (no NAME: pick from the list); -t LEVEL keeps a thinking level
   agentbox harness -m NAME  what a run with that model gets, and the bench result behind each part
+
+Long work (a feature built overnight, step by step, a judge after every step):
+  agentbox build "REQUEST"  plan, then test-first todos (red, green, refactor), judged; agentbox build status
+  agentbox queue add "REQUEST" [--after ID]   builds one after another; agentbox queue lists them
 
 Setup and more:
   agentbox doctor           check the setup (pi, Ollama, each model's context window, DeepSeek key)
@@ -101,10 +107,11 @@ const TOPICS = {
   Checks sandbox-exec, pi, node, Ollama, the DeepSeek key and proxy, and each Ollama model's context window (a GGUF
   model left at Ollama's 32k default is flagged, with the two lines that raise it).`,
 };
+TOPICS.build = TOPICS.queue = BUILD_HELP;
 TOPICS.list = TOPICS.ls = TOPICS.model = TOPICS.models;
 TOPICS.continue = TOPICS.resume = TOPICS.sessions;
 
-const COMMANDS = ["help", "models", "use", "harness", "doctor", "proxy", "spent", "install", "report", "update"];
+const COMMANDS = ["help", "models", "use", "harness", "doctor", "proxy", "spent", "install", "report", "update", "build", "queue"];
 const ALIASES = { list: "models", ls: "models", model: "models" };
 
 function editDistance(a, b) {
@@ -405,7 +412,8 @@ async function main(argv) {
       if (!a.model) die("harness needs --model");
       const exts = extensionsFor(a.model, config().extensions ?? []);
       const out = { model: a.model, thinking: a.thinking ?? null, version: VERSION, profiles: HARNESS_PROFILES.about,
-        issues: issuesOn(), extensions: exts, prompts: [], pi_args: exts.flatMap((e) => ["-e", e.path]) };
+        issues: issuesOn(), extensions: exts, prompts: [], pi_args: exts.flatMap((e) => ["-e", e.path]),
+        build: { main: join(PKG, "lib/build-main.mjs"), compaction: PARTS["codex-compaction"] } };   // agentbench's --harness agentbox-build
       if (a.json) return console.log(JSON.stringify(out));
       for (const e of exts) console.log(`${e.part}  ${e.path}\n    ${e.why}`);
       return;
@@ -446,6 +454,10 @@ async function main(argv) {
     }
     case "report":
       return report(a);
+    case "build":
+      return buildCmd(a, { self: fileURLToPath(import.meta.url), compaction: PARTS["codex-compaction"], config });
+    case "queue":
+      return queueCmd(a, { self: fileURLToPath(import.meta.url), state: STATE, config });
     case "install":
       await writePiConfig(null);
       return spawn("pi", ["install", ...a.rest], { stdio: "inherit", env: { ...process.env, PI_CODING_AGENT_DIR: PI_HOME } }).on("exit", (c) => process.exit(c ?? 1));
