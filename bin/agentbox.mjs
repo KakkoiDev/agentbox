@@ -15,6 +15,8 @@ import { sessionDir, lastSession, thinks, chooseThinking, describe } from "../li
 import { createInterface } from "node:readline/promises";
 import { harnessFor, HARNESS_PROFILES } from "@kakkoidev/ai-core/harness";
 import { buildCmd, queueCmd, BUILD_HELP } from "../lib/build-cli.mjs";
+import { newCmd, NEW_HELP } from "../lib/new.mjs";
+import { checkCmd, CHECK_HELP } from "../lib/house-checks.mjs";
 import { KITS_DIR, INDEX as KITS_INDEX, search as searchKits, sync as syncKits } from "../lib/kits.mjs";
 
 const PKG = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -71,6 +73,10 @@ Long work (a feature built overnight, step by step, a judge after every step):
   agentbox build "REQUEST"  plan, then test-first todos (red, green, refactor), judged; agentbox build status
   agentbox queue add "REQUEST" [--after ID]   builds one after another; agentbox queue lists them
 
+Projects on the house stack (the kits: agentbox kits sync | list | search WORDS):
+  agentbox new web|static|tui [DIR]  start a project from the kit's starter (--sample keeps its sample notes app)
+  agentbox check [DIR]      the house stack's architecture checks: e2e coverage, pure logic modules, integer cents...
+
 Setup and more:
   agentbox doctor           check the setup (pi, Ollama, each model's context window, DeepSeek key)
   agentbox update           install the latest agentbox
@@ -117,10 +123,12 @@ const TOPICS = {
   model left at Ollama's 32k default is flagged, with the two lines that raise it).`,
 };
 TOPICS.build = TOPICS.queue = BUILD_HELP;
+TOPICS.new = NEW_HELP;
+TOPICS.check = CHECK_HELP;
 TOPICS.list = TOPICS.ls = TOPICS.model = TOPICS.models;
 TOPICS.continue = TOPICS.resume = TOPICS.sessions;
 
-const COMMANDS = ["help", "models", "use", "harness", "doctor", "proxy", "spent", "install", "report", "update", "build", "queue", "kits"];
+const COMMANDS = ["help", "models", "use", "harness", "doctor", "proxy", "spent", "install", "report", "update", "build", "queue", "kits", "new", "check"];
 const ALIASES = { list: "models", ls: "models", model: "models" };
 
 function editDistance(a, b) {
@@ -487,6 +495,10 @@ async function main(argv) {
       for (const k of idx.kits) console.log(`${k.name.padEnd(18)} ${k.commit.padEnd(20)} ${String(k.entries).padStart(4)} entries  ${k.what}`);
       return console.log(`\n${idx.entries.length} entries, built ${idx.built.slice(0, 16)}; agentbox kits search WORDS`);
     }
+    case "new":   // a project on the house stack, from the kit's starter (lib/new.mjs)
+      return process.exit(newCmd(rest));
+    case "check":   // the house stack's architecture checks (lib/house-checks.mjs)
+      return process.exit(checkCmd(rest));
     case "queue":
       return queueCmd(a, { self: fileURLToPath(import.meta.url), state: STATE, config });
     case "install":
