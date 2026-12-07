@@ -9,7 +9,10 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { connect } from "node:net";
 import { createDeepSeekProxy, deepseekPeak, deepseekSpent, deepseekCap, DEEPSEEK_PORT } from "@kakkoidev/ai-core/deepseek";
-import { macSandboxProfile, holdsHome } from "@kakkoidev/ai-core/sandbox";
+import { holdsHome } from "@kakkoidev/ai-core/sandbox";
+import { sessionProfile } from "../lib/sandbox.mjs";
+import { grantedPaths } from "../lib/paths.mjs";
+import { createBroker, serveBroker } from "../lib/github-broker.mjs";
 import { ollamaModels, ollamaContext, ollamaModelInfo, piProviders, unknownModel, resolveModel } from "@kakkoidev/ai-core/providers";
 import { sessionDir, lastSession, thinks, chooseThinking, describe } from "../lib/cli.mjs";
 import { createInterface } from "node:readline/promises";
@@ -45,6 +48,8 @@ const PARTS = {
   // 2026-12-07: pre-made solutions first (the owner's kits, then libraries online) and the rules for the kind of project
   // (new / on the house stack / legacy, decided by lib/stack.mjs). On for every model; AGENTBOX_KITS=0 turns it off.
   "kits": join(PKG, "extensions/kits/index.ts"),
+  // 2026-12-07: push and pull requests on the person's own GitHub account through a broker outside the sandbox (--github)
+  "github": join(PKG, "extensions/github/index.ts"),
 };
 
 const HELP = `agentbox ${VERSION}: the pi coding agent in a macOS sandbox, set up for the model you give it
@@ -62,6 +67,12 @@ Options:
                             deepseek/flash: off, high or max)
   --sandbox MODE            workspace (default: writes only here, network only to the model), net, or off
   --allow-home              allow running in your home folder itself
+  --allow PATH              also read and write PATH (repeatable); --allow-read PATH: read only (repeatable); also
+                            config "paths": [{"path": "...", "access": "rw"|"ro"}] and env AGENTBOX_PATHS (the same JSON)
+  --github --github-owner LOGIN [--github-merge checks|never]
+                            push and pull requests on LOGIN's own repositories through a broker outside the sandbox
+                            (the token never enters it): tools gh_status, git_push, gh_pr_create, gh_pr_checks,
+                            gh_pr_merge (merge only when every check passed, with checks; default never)
   anything else             goes to pi (pi --help lists its options)
 
 Models:
@@ -159,6 +170,12 @@ function parse(argv) {
       else if (v !== "workspace") a.badSandbox = v ?? "";
     }
     else if (x === "--allow-home") a.allowHome = true;
+    // 2026-12-07: folders the person grants (Minimaton), and GitHub through the broker
+    else if (x === "--allow") (a.allow ??= []).push(argv[++i]);
+    else if (x === "--allow-read") (a.allowRead ??= []).push(argv[++i]);
+    else if (x === "--github") a.github = true;
+    else if (x === "--github-owner") a.githubOwner = argv[++i];
+    else if (x === "--github-merge") a.githubMerge = argv[++i];
     else if (x === "--no-sandbox") a.noSandbox = true;
     else if (x === "--json") a.json = true;
     else if (x === "--repo") a.repo = argv[++i];
@@ -273,6 +290,10 @@ async function run(a) {
   const user = config();
   const work = realpathSync(process.cwd());
   if (!a.allowHome && holdsHome(work, HOME)) die(`${work} holds your whole home folder; run agentbox in a project folder (or pass --allow-home)`);
+  let paths;
+  try { paths = grantedPaths({ allow: a.allow, allowRead: a.allowRead, config: user.paths, env: process.env.AGENTBOX_PATHS, home: HOME, state: STATE, cwd: work }); }
+  catch (e) { die(e.message); }
+  if (a.noSandbox && paths.length) die("--allow / --allow-read / paths need the sandbox (they are what it opens): drop --sandbox off");
   const cfg = await writePiConfig();
   const session = a.cont && !a.model ? lastSession(sessionDir(PI_HOME, work)) : null;
   let model, from;
@@ -293,16 +314,26 @@ async function run(a) {
   const t = chooseThinking({ asked: a.thinking, session: session?.thinking, configured: user.thinking, reasoning: thinks(cfg.providers, model) });
   const thinking = t.level;
   const exts = extensionsFor(model, user.extensions ?? []);
+  const gh = a.github || a.githubOwner ? { owner: a.githubOwner ?? user.github?.owner, merge: a.githubMerge ?? user.github?.merge ?? "never" } : null;
+  if (gh) exts.push({ part: "github", path: PARTS.github, why: `push and pull requests on ${gh.owner}'s repositories (merge: ${gh.merge})` });
   // one line on what this run is: the model and why, thinking, the sandbox, the harness parts
   console.error(`agentbox ${VERSION}: ${model} (${from})` + (thinking ? `, thinking ${thinking} (${t.why})` : "") +
     (a.noSandbox ? ", NO sandbox" : `, sandbox: writes here only, network ${a.net || user.net ? "on" : "to the model only"}`) +
-    (exts.length ? `, harness: ${exts.map((e) => e.part).join(", ")}` : "") + (session ? `\n  continuing ${session.file}` : ""));
+    (exts.length ? `, harness: ${exts.map((e) => e.part).join(", ")}` : "") +
+    (paths.length ? `\n  folders: ${paths.map((p) => `${p.path} (${p.access === "rw" ? "read and write" : "read only"})`).join(", ")}` : "") + (session ? `\n  continuing ${session.file}` : ""));
   const tmp = join(STATE, "tmp", String(process.pid));
   mkdirSync(tmp, { recursive: true });
   const cmd = ["pi", "--model", model, ...(thinking ? ["--thinking", thinking] : []), ...exts.flatMap((e) => ["-e", e.path]), ...a.rest];
   // the repo-graph part keeps its graph in agentbox's state (writable in the sandbox), one per project folder
   const env = { ...process.env, PI_CODING_AGENT_DIR: PI_HOME, TMPDIR: tmp + "/",
     AGENTBOX_GRAPH_DIR: process.env.AGENTBOX_GRAPH_DIR || join(STATE, "graphs", createHash("sha256").update(work).digest("hex").slice(0, 16)) };
+  let broker = null;
+  if (gh) {   // the GitHub broker, outside the sandbox, for this session's lifetime
+    try {
+      broker = await serveBroker(createBroker({ owner: gh.owner, merge: gh.merge, folders: [work, ...paths.filter((p) => p.access === "rw").map((p) => p.path)] }), join(tmp, "github.sock"));
+    } catch (e) { die(e.message); }
+    env.AGENTBOX_GITHUB_SOCKET = broker.socket;
+  }
   let argv = cmd;
   if (a.noSandbox) console.error("agentbox: no sandbox: the agent can read and write anything you can");
   else {
@@ -310,13 +341,13 @@ async function run(a) {
     const readable = [PKG, installRoot("pi"), installRoot("node"), join(HOME, ".local/share/uv/python"), join(HOME, ".gitconfig"),
       join(HOME, ".config/git"), join(HOME, ".local/share/agentbox-tools"), KITS_DIR, ...exts.map((e) => dirname(e.path))].filter(Boolean);
     const prof = join(tmp, "sandbox.sb");
-    writeFileSync(prof, macSandboxProfile({ home: HOME, writable: [work, STATE], readable, tmp, cache,
+    writeFileSync(prof, sessionProfile({ home: HOME, work, state: STATE, readable, paths, tmp, cache,
       port: portOf(cfg, provider) ?? null, net: a.net || user.net }));
     argv = ["sandbox-exec", "-f", prof, ...cmd];
   }
   for (const sig of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(sig, () => {});   // pi handles the terminal's signals
   const child = spawn(argv[0], argv.slice(1), { stdio: "inherit", env });
-  child.on("exit", (code, signal) => process.exit(code ?? (signal ? 1 : 0)));
+  child.on("exit", async (code, signal) => { await broker?.close(); process.exit(code ?? (signal ? 1 : 0)); });
 }
 
 /** An Ollama model's context window, and whether it is a GGUF model left at Ollama's 32k default. */
@@ -435,7 +466,7 @@ async function main(argv) {
       const out = { model: a.model, thinking: a.thinking ?? null, version: VERSION, profiles: HARNESS_PROFILES.about,
         issues: issuesOn(), extensions: exts, prompts: [], pi_args: exts.flatMap((e) => ["-e", e.path]),
         build: { main: join(PKG, "lib/build-main.mjs"), compaction: PARTS["codex-compaction"] },   // agentbench's --harness agentbox-build
-        tools: { "repo-graph": PARTS["repo-graph"], web: PARTS.web, kits: PARTS.kits } };   // agentbench's --harness agentbox-graph   // agentbench's --harness agentbox-build
+        tools: { "repo-graph": PARTS["repo-graph"], web: PARTS.web, kits: PARTS.kits, github: PARTS.github } };   // agentbench's --harness agentbox-graph   // agentbench's --harness agentbox-build
       if (a.json) return console.log(JSON.stringify(out));
       for (const e of exts) console.log(`${e.part}  ${e.path}\n    ${e.why}`);
       return;

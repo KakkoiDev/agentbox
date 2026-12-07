@@ -98,6 +98,18 @@ Each run gets its own `sandbox-exec` profile:
 
 agentbox refuses to run in your home folder itself unless you pass `--allow-home`.
 
+More folders, granted by you: `--allow PATH` (read and write) and `--allow-read PATH` (read only), both repeatable; or
+config `"paths": [{"path": "~/Code/docs", "access": "ro"}]`, or env `AGENTBOX_PATHS` (the same JSON). Symlinks are
+resolved; your home folder itself, `/`, `~/Library`, `~/.ssh`, `~/.gnupg`, `~/.config`, `~/.aws` and agentbox's state are
+refused. Keys stay closed whatever is granted.
+
+GitHub without the token in the sandbox: `agentbox --github --github-owner LOGIN [--github-merge checks|never]`. A
+broker outside the sandbox (on a unix socket, for the session) runs git and gh with your login; the model gets
+`gh_status`, `git_push`, `gh_pr_create`, `gh_pr_checks` and `gh_pr_merge`. Only LOGIN's own repositories, only this
+folder and the granted read-write ones, never the default branch, never forced, a squash merge only when every check
+passed (and only with `--github-merge checks`; the default is `never`). Every action goes to
+`~/.local/state/agentbox/github.jsonl`. More: [docs/folders-and-github.md](docs/folders-and-github.md).
+
 ## Config
 
 `~/.config/agentbox/config.json` is optional:
@@ -105,6 +117,9 @@ agentbox refuses to run in your home folder itself unless you pass `--allow-home
 ```json
 {"model": "ollama/qwen3.8:27b", "thinking": "off", "extensions": ["coding-boost"], "net": false, "issues": true}
 ```
+
+Also `"paths": [{"path": "...", "access": "rw"|"ro"}]` (granted folders) and `"github": {"owner": "LOGIN", "merge": "checks"}`
+(used with `--github`).
 
 `extensions` takes part names (`coding-boost`, `verify`, `async-rewake`, `local-model-guard`) or paths to any pi extension.
 
