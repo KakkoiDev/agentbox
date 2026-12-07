@@ -15,6 +15,7 @@ import { sessionDir, lastSession, thinks, chooseThinking, describe } from "../li
 import { createInterface } from "node:readline/promises";
 import { harnessFor, HARNESS_PROFILES } from "@kakkoidev/ai-core/harness";
 import { buildCmd, queueCmd, BUILD_HELP } from "../lib/build-cli.mjs";
+import { KITS_DIR, INDEX as KITS_INDEX, search as searchKits, sync as syncKits } from "../lib/kits.mjs";
 
 const PKG = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const VERSION = JSON.parse(readFileSync(join(PKG, "package.json"), "utf8")).version;
@@ -39,6 +40,9 @@ const PARTS = {
   // (graphify) and web search/fetch (ddgs); both need their venv in ~/.local/share/agentbox-tools
   "repo-graph": join(PKG, "extensions/repo-graph/index.ts"),
   "web": join(PKG, "extensions/web/index.ts"),
+  // 2026-12-07: pre-made solutions first (the owner's kits, then libraries online) and the rules for the kind of project
+  // (new / on the house stack / legacy, decided by lib/stack.mjs). On for every model; AGENTBOX_KITS=0 turns it off.
+  "kits": join(PKG, "extensions/kits/index.ts"),
 };
 
 const HELP = `agentbox ${VERSION}: the pi coding agent in a macOS sandbox, set up for the model you give it
@@ -116,7 +120,7 @@ TOPICS.build = TOPICS.queue = BUILD_HELP;
 TOPICS.list = TOPICS.ls = TOPICS.model = TOPICS.models;
 TOPICS.continue = TOPICS.resume = TOPICS.sessions;
 
-const COMMANDS = ["help", "models", "use", "harness", "doctor", "proxy", "spent", "install", "report", "update", "build", "queue"];
+const COMMANDS = ["help", "models", "use", "harness", "doctor", "proxy", "spent", "install", "report", "update", "build", "queue", "kits"];
 const ALIASES = { list: "models", ls: "models", model: "models" };
 
 function editDistance(a, b) {
@@ -248,7 +252,9 @@ function extensionsFor(model, extra = []) {
   const parts = harnessFor(model).filter((p) => p.kind === "extension");
   const missing = parts.filter((p) => !PARTS[p.part]);
   if (missing.length) die(`ai-core asks for parts this agentbox does not have: ${missing.map((p) => p.part).join(", ")} (update agentbox)`);
-  return [...parts.map((p) => ({ part: p.part, path: PARTS[p.part], why: p.why })),
+  const always = process.env.AGENTBOX_KITS === "0" || extra.includes("kits") ? [] :
+    [{ part: "kits", path: PARTS.kits, why: "reuse first (kits, then libraries online) and the project's rules: new, house stack or legacy" }];
+  return [...parts.map((p) => ({ part: p.part, path: PARTS[p.part], why: p.why })), ...always,
     ...extra.map((e) => ({ part: PARTS[e] ? e : "config", path: PARTS[e] ?? resolve(e.replace(/^~/, HOME)), why: "added in your config" }))];
 }
 
@@ -294,7 +300,7 @@ async function run(a) {
   else {
     const cache = realpathSync(spawnSync("getconf", ["DARWIN_USER_CACHE_DIR"], { encoding: "utf8" }).stdout.trim() || tmp);
     const readable = [PKG, installRoot("pi"), installRoot("node"), join(HOME, ".local/share/uv/python"), join(HOME, ".gitconfig"),
-      join(HOME, ".config/git"), join(HOME, ".local/share/agentbox-tools"), ...exts.map((e) => dirname(e.path))].filter(Boolean);
+      join(HOME, ".config/git"), join(HOME, ".local/share/agentbox-tools"), KITS_DIR, ...exts.map((e) => dirname(e.path))].filter(Boolean);
     const prof = join(tmp, "sandbox.sb");
     writeFileSync(prof, macSandboxProfile({ home: HOME, writable: [work, STATE], readable, tmp, cache,
       port: portOf(cfg, provider) ?? null, net: a.net || user.net }));
@@ -421,7 +427,7 @@ async function main(argv) {
       const out = { model: a.model, thinking: a.thinking ?? null, version: VERSION, profiles: HARNESS_PROFILES.about,
         issues: issuesOn(), extensions: exts, prompts: [], pi_args: exts.flatMap((e) => ["-e", e.path]),
         build: { main: join(PKG, "lib/build-main.mjs"), compaction: PARTS["codex-compaction"] },   // agentbench's --harness agentbox-build
-        tools: { "repo-graph": PARTS["repo-graph"], web: PARTS.web } };   // agentbench's --harness agentbox-graph   // agentbench's --harness agentbox-build
+        tools: { "repo-graph": PARTS["repo-graph"], web: PARTS.web, kits: PARTS.kits } };   // agentbench's --harness agentbox-graph   // agentbench's --harness agentbox-build
       if (a.json) return console.log(JSON.stringify(out));
       for (const e of exts) console.log(`${e.part}  ${e.path}\n    ${e.why}`);
       return;
@@ -466,7 +472,21 @@ async function main(argv) {
       return buildCmd(a, { self: fileURLToPath(import.meta.url), compaction: PARTS["codex-compaction"], config,
         // the optional tools when their venvs are installed (AGENTBOX_BUILD_TOOLS=0 turns them off)
         graph: process.env.AGENTBOX_BUILD_TOOLS !== "0" && existsSync(join(HOME, ".local/share/agentbox-tools/graphify-venv/bin/graphify")) ? PARTS["repo-graph"] : null,
-        web: process.env.AGENTBOX_BUILD_TOOLS !== "0" && existsSync(join(HOME, ".local/share/agentbox-tools/web-venv/bin/python")) ? PARTS.web : null });
+        web: process.env.AGENTBOX_BUILD_TOOLS !== "0" && existsSync(join(HOME, ".local/share/agentbox-tools/web-venv/bin/python")) ? PARTS.web : null,
+        kits: process.env.AGENTBOX_KITS !== "0" ? PARTS.kits : null });
+    case "kits": {   // the pre-made solutions (lib/kits.mjs)
+      const sub = a.rest[0] ?? "list";
+      if (sub === "sync") return void syncKits();
+      if (sub === "search") {
+        const q = a.rest.slice(1).join(" ");
+        for (const e of searchKits(q, 10)) console.log(`${e.id}  [${e.kind}]\n    ${String(e.text).slice(0, 160)}`);
+        return;
+      }
+      if (!existsSync(KITS_INDEX)) return console.log("no kits yet: agentbox kits sync");
+      const idx = JSON.parse(readFileSync(KITS_INDEX, "utf8"));
+      for (const k of idx.kits) console.log(`${k.name.padEnd(18)} ${k.commit.padEnd(20)} ${String(k.entries).padStart(4)} entries  ${k.what}`);
+      return console.log(`\n${idx.entries.length} entries, built ${idx.built.slice(0, 16)}; agentbox kits search WORDS`);
+    }
     case "queue":
       return queueCmd(a, { self: fileURLToPath(import.meta.url), state: STATE, config });
     case "install":

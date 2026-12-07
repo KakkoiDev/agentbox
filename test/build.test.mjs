@@ -4,8 +4,11 @@ import assert from "node:assert/strict";
 import { mkdtempSync, writeFileSync, readFileSync, existsSync, mkdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { build, lastJson, order, planProblems, isTest, changes, snapshot, restore } from "../lib/build.mjs";
+import { build, lastJson, order, planProblems, isTest, changes, snapshot, restore, reuseProblems, newDependencies, chosen } from "../lib/build.mjs";
+import { detect, policy } from "../lib/stack.mjs";
 
+const REUSE = { needs: [{ need: "add numbers", searched: ["kit_search: add numbers", "prior_art: add numbers python"],
+  candidates: [], choice: { kind: "write", name: "mathx.add", why: "a one-line function; no library needed" } }] };
 const PLAN = (todos) => JSON.stringify({ goal: "a small math module", test_command: "python3 -m unittest -q", todos });
 const T_ADD = { id: "t1", title: "add", spec: "add(a, b) returns a + b", edge_cases: ["negative numbers"], files: ["mathx.py"] };
 const T_MUL = { id: "t2", title: "mul", spec: "mul(a, b) returns a * b", after: ["t1"] };
@@ -30,6 +33,7 @@ function fake(dir, script = {}) {
   const append = (f, s) => writeFileSync(join(dir, f), (existsSync(join(dir, f)) ? readFileSync(join(dir, f), "utf8") : "") + s);
   const base = {
     explore: () => { mkdirSync(join(dir, ".agentbox/build"), { recursive: true }); writeFileSync(join(dir, ".agentbox/build/context.md"), "# mathx\nTests: python3 -m unittest\n"); },
+    reuse: () => { mkdirSync(join(dir, ".agentbox/build"), { recursive: true }); writeFileSync(join(dir, ".agentbox/build/reuse.json"), JSON.stringify(REUSE)); },
     plan: () => { mkdirSync(join(dir, ".agentbox/build"), { recursive: true }); writeFileSync(join(dir, ".agentbox/build/plan.json"), PLAN([T_ADD])); },
     red: (o) => writeFileSync(join(dir, `test_${o.todo}.py`), TESTS[o.todo]),
     green: (o) => append("mathx.py", CODE[o.todo]),
@@ -50,7 +54,7 @@ test("happy path: plan, red, green, refactor; progress shows the todo done", asy
   const st = await build({ dir, request: "add numbers", agent });
   assert.equal(st.phase, "done");
   assert.deepEqual(st.todos.map((t) => t.state), ["done"]);
-  assert.deepEqual(calls.map((c) => c.phase), ["explore", "judge-explore", "plan", "judge-plan", "red", "judge-red", "green", "judge-green", "refactor", "judge-final"]);
+  assert.deepEqual(calls.map((c) => c.phase), ["explore", "judge-explore", "reuse", "judge-reuse", "plan", "judge-plan", "red", "judge-red", "green", "judge-green", "refactor", "judge-final"]);
   const md = readFileSync(join(dir, ".agentbox/build/PROGRESS.md"), "utf8");
   assert.match(md, /\[x\] t1 add/);
   assert.match(md, /Now: \*\*done\*\*/);
@@ -207,6 +211,93 @@ test("explore: the map reaches the plan and every step; files it changes are put
 test("explore off: straight to the plan", async () => {
   const dir = project();
   const { agent, calls } = fake(dir);
-  await build({ dir, request: "add numbers", agent, opts: { explore: false } });
+  await build({ dir, request: "add numbers", agent, opts: { explore: false, reuse: false } });
   assert.equal(calls[0].phase, "plan");
+});
+
+// --- reuse first, dependencies, the project's checks, the kind of project (2026-12-07) -------------------------------
+
+test("reuse: a decision without a search is sent back; the decisions reach the plan and every step", async () => {
+  const dir = project();
+  let n = 0;
+  const { agent, calls } = fake(dir, {
+    reuse: () => {
+      n++;
+      mkdirSync(join(dir, ".agentbox/build"), { recursive: true });
+      const r = n === 1 ? { needs: [{ need: "add numbers", searched: [], choice: { kind: "write", why: "small" } }] } : REUSE;
+      writeFileSync(join(dir, ".agentbox/build/reuse.json"), JSON.stringify(r));
+    },
+  });
+  const st = await build({ dir, request: "add numbers", agent, opts: { finalReview: false } });
+  assert.equal(st.phase, "done");
+  assert.equal(n, 2);
+  assert.match(calls.filter((c) => c.phase === "reuse")[1].prompt, /say what was searched/);
+  assert.match(calls.find((c) => c.phase === "plan").prompt, /Reuse decisions[\s\S]*write mathx\.add/);
+  assert.match(calls.find((c) => c.phase === "green").prompt, /Reuse decisions/);
+});
+
+test("reuseProblems: a library needs a permissive licence; write needs a reason", () => {
+  assert.deepEqual(reuseProblems(REUSE), []);
+  assert.match(reuseProblems({ needs: [{ need: "x", searched: ["a"], choice: { kind: "library", name: "foo", license: "GPL-3.0" } }] })[0], /permissive/);
+  assert.match(reuseProblems({ needs: [{ need: "x", searched: ["a"], choice: { kind: "write" } }] })[0], /why/);
+  assert.match(reuseProblems(null)[0], /missing/);
+});
+
+test("green: a dependency reuse did not choose is refused; a chosen one with a permissive licence passes", async () => {
+  const dir = project();
+  const reuse = { needs: [{ need: "add numbers", searched: ["prior_art"], choice: { kind: "library", name: "toolz", license: "BSD-3-Clause", how: "pip install toolz" } }] };
+  let n = 0;
+  const { agent, calls } = fake(dir, {
+    reuse: () => { mkdirSync(join(dir, ".agentbox/build"), { recursive: true }); writeFileSync(join(dir, ".agentbox/build/reuse.json"), JSON.stringify(reuse)); },
+    green: (o) => {
+      n++;
+      writeFileSync(join(dir, "mathx.py"), CODE.t1);
+      writeFileSync(join(dir, "requirements.txt"), n === 1 ? "toolz==1.2.0\nleftpad==0.1\n" : "toolz==1.2.0\n");
+    },
+  });
+  const st = await build({ dir, request: "add numbers", agent, opts: { finalReview: false } });
+  assert.equal(st.todos[0].state, "done");
+  assert.equal(n, 2);
+  assert.match(calls.filter((c) => c.phase === "green")[1].prompt, /leftpad/);
+  assert.ok(chosen(reuse, "toolz") && !chosen(reuse, "leftpad"));
+});
+
+test("green: the project's own check that passed before must still pass", async () => {
+  const dir = project();
+  writeFileSync(join(dir, "package.json"), JSON.stringify({ scripts: { lint: "! grep -q TODO mathx.py" } }));
+  let n = 0;
+  const { agent, calls } = fake(dir, { green: () => { n++; writeFileSync(join(dir, "mathx.py"), CODE.t1 + (n === 1 ? "# TODO tidy\n" : "")); } });
+  const st = await build({ dir, request: "add numbers", agent, opts: { finalReview: false } });
+  assert.equal(st.todos[0].state, "done");
+  assert.equal(n, 2);
+  assert.match(calls.filter((c) => c.phase === "green")[1].prompt, /npm run lint/);
+});
+
+test("newDependencies: package.json, requirements and pyproject", () => {
+  const a = mkdtempSync(join(tmpdir(), "deps-a-")), b = mkdtempSync(join(tmpdir(), "deps-b-"));
+  writeFileSync(join(a, "package.json"), JSON.stringify({ dependencies: { htmx: "1" } }));
+  writeFileSync(join(b, "package.json"), JSON.stringify({ dependencies: { htmx: "1", "lodash": "4" } }));
+  writeFileSync(join(b, "pyproject.toml"), '[project]\ndependencies = ["fastapi>=0.1", "toolz"]\n');
+  assert.deepEqual(newDependencies(a, b).sort(), ["fastapi", "lodash", "toolz"]);
+});
+
+test("stack: new, house stack, legacy; the rules differ", () => {
+  const empty = mkdtempSync(join(tmpdir(), "stack-new-"));
+  writeFileSync(join(empty, "README.md"), "# idea\n");
+  assert.equal(detect(empty).kind, "new");
+  const web = mkdtempSync(join(tmpdir(), "stack-web-"));
+  mkdirSync(join(web, "app/templates"), { recursive: true });
+  writeFileSync(join(web, "app/main.py"), "from fastapi import FastAPI\n");
+  writeFileSync(join(web, "app/templates/index.html"), '<button hx-post="/add">Add</button>');
+  writeFileSync(join(web, "pyproject.toml"), '[project]\ndependencies = ["fastapi"]\n');
+  const w = detect(web);
+  assert.equal(w.kind, "kit"); assert.equal(w.stack, "web");
+  const legacy = mkdtempSync(join(tmpdir(), "stack-legacy-"));
+  writeFileSync(join(legacy, "package.json"), JSON.stringify({ dependencies: { react: "19" }, scripts: { test: "vitest", lint: "eslint ." } }));
+  mkdirSync(join(legacy, "src")); writeFileSync(join(legacy, "src/App.jsx"), "export default () => null\n");
+  const l = detect(legacy);
+  assert.equal(l.kind, "legacy"); assert.ok(l.frameworks.includes("react")); assert.deepEqual(l.checks, ["npm run lint"]);
+  assert.match(policy(l), /EXISTING PROJECT[\s\S]*Follow its practices/);
+  assert.match(policy(w), /HOUSE STACK[\s\S]*htmx/);
+  for (const p of [policy(l), policy(w), policy(detect(empty))]) assert.match(p, /REUSE FIRST/);
 });
