@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, writeFileSync, readFileSync, existsSync, mkdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { build, lastJson, order, planProblems, isTest, changes, snapshot, restore, reuseProblems, newDependencies, chosen } from "../lib/build.mjs";
+import { build, lastJson, order, planProblems, isTest, changes, snapshot, restore, reuseProblems, newDependencies, chosen, buildOpts } from "../lib/build.mjs";
 import { detect, policy } from "../lib/stack.mjs";
 
 const REUSE = { needs: [{ need: "add numbers", searched: ["kit_search: add numbers", "prior_art: add numbers python"],
@@ -300,4 +300,21 @@ test("stack: new, house stack, legacy; the rules differ", () => {
   assert.match(policy(l), /EXISTING PROJECT[\s\S]*Follow its practices/);
   assert.match(policy(w), /HOUSE STACK[\s\S]*htmx/);
   for (const p of [policy(l), policy(w), policy(detect(empty))]) assert.match(p, /REUSE FIRST/);
+});
+
+test("reuse off (AGENTBOX_BUILD_REUSE=0 / --no-reuse): no REUSE step, and no reuse decisions to hold a dependency to", async () => {
+  const dir = project();
+  const { agent, calls } = fake(dir, { green: () => { writeFileSync(join(dir, "mathx.py"), CODE.t1); writeFileSync(join(dir, "requirements.txt"), "toolz==1.2.0\n"); } });
+  const st = await build({ dir, request: "add numbers", agent, opts: { finalReview: false, ...buildOpts({ AGENTBOX_BUILD_REUSE: "0" }) } });
+  assert.deepEqual(calls.map((c) => c.phase), ["explore", "judge-explore", "plan", "judge-plan", "red", "judge-red", "green", "judge-green", "refactor"]);
+  assert.equal(st.reuse, undefined);
+  assert.equal(st.todos[0].state, "done");
+  assert.doesNotMatch(calls.find((c) => c.phase === "plan").prompt, /Reuse decisions/);
+});
+
+test("buildOpts: AGENTBOX_BUILD_OPTS JSON and AGENTBOX_BUILD_REUSE", () => {
+  assert.deepEqual(buildOpts({}), {});
+  assert.deepEqual(buildOpts({ AGENTBOX_BUILD_REUSE: "0" }), { reuse: false });
+  assert.deepEqual(buildOpts({ AGENTBOX_BUILD_REUSE: "1", AGENTBOX_BUILD_OPTS: '{"reviews": 1}' }), { reviews: 1 });
+  assert.deepEqual(buildOpts({ AGENTBOX_BUILD_REUSE: "off", AGENTBOX_BUILD_OPTS: "not json" }), { reuse: false });
 });
