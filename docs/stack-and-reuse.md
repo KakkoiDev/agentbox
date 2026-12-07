@@ -62,9 +62,58 @@ EXPLORE -> **REUSE** -> PLAN -> per todo RED / GREEN / REFACTOR -> FINAL.
   Apache-2.0, ISC, 0BSD, MPL-2.0 ...); the project's own checks (lint, types) that passed before must still pass.
   Plus what was there: tests must fail in RED and pass in GREEN, test files untouched in GREEN.
 
-## 5. Next
+## 5. `agentbox new KIND [DIR]` (`lib/new.mjs`)
 
-- `agentbox new`: start a project from a kit starter (writes `.agentbox/stack.json`).
-- Architecture checks for the house stack, run like the project's checks: functional-style lint rules (coding-core's
-  ESLint config, ruff rules), test-core's end-to-end coverage checker (every control has an e2e step).
-- Measure it: agentbench's build-mode bench with and without REUSE, on new and legacy projects.
+Starts a project on the house stack from Pi WorkStation's kit (synced in `~/.local/share/agentbox-kits`, or
+`AGENTBOX_KITS_DIR`): `web` (FastAPI + htmx + SQLite), `static` (ES modules, no build step) or `tui` (Textual). It does
+what the kit's `new_project.py` does (the starter folder, test-core in `test-core/`, htmx and Basecoat as files, a git
+repository with a first commit), with two differences:
+
+- the starter's sample feature (the notes app, `starters.json` `sample_files`) is left out unless `--sample`; the entry
+  files it shares with the skeleton (`app/main.py`, the page, `js/app.mjs`, `app/tui.py`) become a small app that shows
+  its name, with one scenario in `SCENARIOS.md` and its e2e test, so the skeleton's checks pass from the first commit
+  (checked on the real starters: web `pytest` 8 passed + 1 e2e skipped without a browser; static `node --test` passes
+  once `static/app.css` is built, as in the starter; tui's protocol checks pass);
+- `.agentbox/stack.json` `{"stack": KIND, "from": "<kit commit>", "kit": "pi-local-harness", "sample": false}` marks the
+  stack, so `lib/stack.mjs` sees the project as on the house stack and gives it the house checks.
+
+`--name NAME` (default: from the folder) goes into the messages, the manifest, the README and the page title;
+a non-empty folder is refused. It prints how to run the app and its tests.
+
+## 6. The house checks, by code (`lib/house-checks.mjs`, `agentbox check [DIR] [--rule R] [--json] [--any]`)
+
+For a project on the house stack (kind `kit`); exit 1 with a report: `file:line  rule  what`, and each rule's fix.
+
+| Rule | What | From |
+|---|---|---|
+| `e2e-coverage` | every button, link and field on a page has an e2e step; no e2e step names a control that is gone (test-core's `tools/e2e_coverage.py`: the project's own copy, else the synced kit; templates read with their English texts, static pages with `--messages` and `data-t`); not run without e2e tests | test-core's E2E rule |
+| `logic-effects` | the logic modules (`logic/` folders: `app/logic`, `js/logic`) do no I/O, clock, randomness, storage, network, DOM or environment (imports of fs/os/sqlite3/requests/the app's store; `Date.now()`, `datetime.now()`, `Math.random()`, `fetch`, `localStorage` ...) | coding-core AGENTS.md, recipes project-boundaries and injected-time |
+| `logic-mutation` | functions in logic modules never change their arguments (JS: `p.x = `, `p.x += `, `push/splice/sort/...` on a parameter, `delete p.x`, `Object.assign(p, ...)`; Python, from the syntax tree: item/attribute assignment, `del`, `.append/.update/.sort/...`, `setattr`); a parameter rebound to a copy is not tracked | coding-core AGENTS.md ("new values instead of mutation") |
+| `money-float` | no float money where the name says price/amount/cents/cost/fee/balance... (Python annotations, `float()`, decimal literals; JS `parseFloat`, decimal literals; SQL `REAL/FLOAT/NUMERIC/DECIMAL` columns) | coding-core recipe money |
+| `no-framework` | no SPA or server framework or bundler beside the house stack (react, vue, svelte, angular, next, express, vite, webpack...; django, flask, streamlit...): in package.json, requirements/pyproject, a CDN `<script>`, an import | the house stack |
+
+JavaScript is read with comments and strings blanked out (regular expressions on the code); Python with its `ast`
+(`lib/house_checks.py`, standard library only). `detect()` adds one command per rule to a kit project's `checks`
+(`node .../lib/house-checks.mjs --rule R`), so build mode's GREEN guard keeps each rule that passed before the build
+passing, on its own (one rule already broken in a project does not switch the others off). The kit and new projects'
+rules (`policy()`) tell the model to run `agentbox check` before it finishes.
+
+## 7. REUSE on and off (a bench A/B)
+
+`agentbox build --no-reuse`, or `AGENTBOX_BUILD_REUSE=0` (also read by `lib/build-main.mjs`, which a bench runs), skips
+the REUSE step; without REUSE decisions the GREEN dependency guard is off too (nothing to hold a dependency to). The kits
+tools and the REUSE FIRST rule in the prompt stay: only the step is measured. agentbench: `--harness
+agentbox-build-noreuse` (agentbox-build with `AGENTBOX_BUILD_REUSE=0`), and `results/reuse_ab.py [MODEL]` (queued with
+`results/bench_queue.py add script results/reuse_ab.py`; `--dry-run` prints the command lines) runs app-ladder's
+01-todo (new project) and 06-legacy (legacy) in both arms with this branch's agentbox first on PATH, and writes
+`results/reuse-ab.md` (hidden tests, milestones, wall time, what REUSE chose).
+
+## 8. Next
+
+- Run `results/reuse_ab.py` (needs the GPU queue) and keep REUSE on only where it helps.
+- A project that starts empty in build mode is "new" for the whole build (kind decided once): it gets the house
+  rules in the prompt but not the house checks; re-detect after the first GREEN, or have build mode start a new
+  project with `agentbox new`.
+- The checks are patterns: watch the builds' GREEN refusals for false positives (a local named like a parameter,
+  `amount` that is not money) and narrow the rules from them.
+- ruff / coding-core's ESLint config as checks when the project has them installed (no downloads).
