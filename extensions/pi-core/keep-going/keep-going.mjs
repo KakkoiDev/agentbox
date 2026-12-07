@@ -59,12 +59,18 @@ export const CUT_THINKING = "low";
 export const RULES = {
   budget: "## Thinking budget\nThink at most about 300 words before each action. Long thinking is wasted: you lose it " +
     "when the turn ends. If a question needs more than that, write code or a quick script that answers it instead.",
+  terse: "## Be terse\nKeep your reasoning short: decide and act with a tool call instead of deliberating. Answers and " +
+    "summaries in one or two lines; code without commentary around it.",
   ship: "## Ship, then improve\nYou are an experienced engineer who ships. An imperfect draft that runs beats a perfect " +
     "plan: write the draft, run the tests, fix what fails. Doubt is answered by running code, not by thinking longer.",
 };
 
 export const PROFILES = [
   { id: "inkling", match: model => /^inkling(?::|-|$)/i.test(model ?? ""), rules: ["budget", "ship"] },
+  // 2026-12-07 (owner: "Flint 1.1 seems like the superior choice ... make its answers terse, like we did for other models";
+  // "run smoke tests with all the improvements that we found out for the inklings 2 model"): Inkling's two rules plus terse
+  // (agentbench's TERSE style); Flint's quick check wrote 396 tokens an answer against Inkling's ~165
+  { id: "flint", match: model => /^flint(?::|-|$)/i.test(model ?? ""), rules: ["terse", "budget", "ship"] },
 ];
 
 export function options(env = process.env) {

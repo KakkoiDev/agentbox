@@ -22,6 +22,8 @@ test("sourceOf: the branch from the local checkout, else from GitHub, else the c
   assert.deepEqual(sourceOf(kit, { codeDir: code, ref: "libs", has: (src) => src !== gh }), { src: join(code, "test-core"), ref: "libs" });
   assert.deepEqual(sourceOf(kit, { codeDir: code, ref: "libs", has: (src) => src === gh }), { src: gh, ref: "libs" });
   assert.deepEqual(sourceOf(kit, { codeDir: code, ref: "libs", has: () => false }), { src: join(code, "test-core"), ref: null });
+  assert.deepEqual(sourceOf(kit, { codeDir: code, ref: "main", has: () => true }), { src: gh, ref: "main" });   // GitHub's main first
+  assert.deepEqual(sourceOf(kit, { codeDir: code, ref: "main", has: () => true, preferLocal: true }), { src: join(code, "test-core"), ref: "main" });
   assert.deepEqual(sourceOf({ name: "jp-core", repo: "KakkoiDev/jp-core" }, { codeDir: code, ref: "", has: () => true }), { src: "https://github.com/KakkoiDev/jp-core.git", ref: null });
 });
 

@@ -175,3 +175,9 @@ test("no draft note once something was written, or when turned off", () => {
   off.fire("before_agent_start", { systemPrompt: "base" }, ctx("m"));
   for (let i = 0; i < DRAFT_AFTER * 2; i++) assert.equal(off.fire("tool_result", { toolName: "bash", content: [] }), undefined);
 });
+
+test("flint gets terse, budget and ship (2026-12-07); other models none", () => {
+  assert.deepEqual(rulesFor("flint-1.1:40b-ud-q3_k_xl", options({})), ["terse", "budget", "ship"]);
+  assert.deepEqual(rulesFor("qwen3.8:27b-mlx", options({})), []);
+  assert.match(RULES.terse, /terse/i);
+});
