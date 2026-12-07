@@ -22,7 +22,15 @@ function fakeKits() {
       static: { identify: "js/app.mjs", sample_files: ["js/logic/notes.mjs", "index.html", "js/app.mjs", "SCENARIOS.md"], skeleton: ["sw.js"], rename: {} },
     }),
     "libraries.json": JSON.stringify({ libraries: [
-      { name: "htmx", folder: "vendor/htmx-4" }, { name: "basecoat", folder: "vendor/basecoat-1" }, { name: "test-core", folder: "vendor/test-core-x" }] }),
+      { name: "htmx", folder: "vendor/htmx-4" }, { name: "basecoat", folder: "vendor/basecoat-1" }, { name: "test-core", folder: "vendor/test-core-x" },
+      { name: "ui-sdk", folder: "vendor/ui-sdk-0" }] }),
+    // UI SDK: its two packages' dist and the import map the kit writes beside them
+    "vendor/ui-sdk-0/LICENSE": "Apache-2.0", "vendor/ui-sdk-0/core/LICENSE": "Apache-2.0", "vendor/ui-sdk-0/web/LICENSE": "Apache-2.0",
+    "vendor/ui-sdk-0/core/package.json": "{}", "vendor/ui-sdk-0/web/package.json": "{}",
+    "vendor/ui-sdk-0/core/dist/index.js": "export {};", "vendor/ui-sdk-0/core/dist/layer.css": "@layer ui-sdk;",
+    "vendor/ui-sdk-0/web/dist/agent.js": "export const createAgent = () => ({});", "vendor/ui-sdk-0/web/dist/entries/input.js": "",
+    "vendor/ui-sdk-0/core/docs/core.md": "# not copied into projects", "vendor/ui-sdk-0/core/skills/ui-sdk/SKILL.md": "# not copied either",
+    "vendor/ui-sdk-0/importmap.json": JSON.stringify({ imports: { "@ui-sdk/core": "core/dist/index.js", "@ui-sdk/web/agent": "web/dist/agent.js", "@ui-sdk/web/input": "web/dist/entries/input.js" } }),
     "vendor/htmx-4/htmx.min.js": "/* htmx */", "vendor/htmx-4/LICENSE": "0BSD",
     "vendor/basecoat-1/css/basecoat.css": "/* basecoat */", "vendor/basecoat-1/js/basecoat.min.js": "/* js */", "vendor/basecoat-1/LICENSE.md": "MIT",
     "vendor/test-core-x/test-core/tools/e2e_coverage.py": "# the checker\n",
@@ -31,7 +39,7 @@ function fakeKits() {
     "starter/app/logic/notes.py": "def check_title(t):\n    return t\n",
     "starter/app/main.py": "from app.logic.notes import check_title\n",
     "starter/app/db.py": 'import sqlite3\nfrom dataclasses import dataclass\nfrom pathlib import Path\n\nROOT = Path(__file__)\n\n\n@dataclass(frozen=True)\nclass Note:\n    id: int\n\n\ndef connect(path: Path) -> sqlite3.Connection:\n    return sqlite3.connect(path)\n\n\ndef notes(connection):\n    return []\n\n\ndef add_note(connection, title):\n    return None\n',
-    "starter/app/templates/base.html": "<html>{% block content %}{% endblock %}</html>",
+    "starter/app/templates/base.html": "<html><head><title>x</title>\n</head><body>{% block content %}{% endblock %}</body></html>",
     "starter/app/templates/pages/index.html": "<button>Add Note</button>",
     "starter/static/manifest.webmanifest": JSON.stringify({ name: "Notes", short_name: "Notes", icons: [] }),
     "starter/static/sw.js": 'const SHELL = ["/", "/static/app.css"];\n',
@@ -60,7 +68,8 @@ test("new web: the skeleton without the sample, the name applied, the stack mark
   const r = newProject({ kind: "web", dir, kits });
   assert.equal(r.name, "My Shop");
   // the sample feature is left out; the entry files are the skeleton's small app
-  assert.ok(!existsSync(join(dir, "app/logic/notes.py")) && !existsSync(join(dir, "tests/test_logic.py")));
+  assert.ok(!existsSync(join(dir, "app/logic/notes.py")));
+  assert.doesNotMatch(read(join(dir, "tests/test_logic.py")), /notes|check_title/);   // the greeting's test, not the sample's
   assert.match(read(join(dir, "app/main.py")), /def create_app/);
   assert.doesNotMatch(read(join(dir, "app/main.py")), /notes/);
   assert.match(read(join(dir, "tests/e2e/test_app_e2e.py")), /def test_open_the_app_and_see_its_name/);
@@ -79,7 +88,8 @@ test("new web: the skeleton without the sample, the name applied, the stack mark
   // the name
   assert.equal(JSON.parse(read(join(dir, "static/manifest.webmanifest"))).name, "My Shop");
   const en = JSON.parse(read(join(dir, "messages/en.json"))), ja = JSON.parse(read(join(dir, "messages/ja.json")));
-  assert.deepEqual(en, { "app.name": "My Shop", "language.en": "English" });
+  assert.deepEqual(Object.keys(en), ["app.name", "language.en", "greet.name", "greet.submit", "greet.hello", "greet.empty"]);
+  assert.equal(en["app.name"], "My Shop"); assert.equal(ja["greet.hello"], "こんにちは、{name}さん！");
   assert.deepEqual(Object.keys(ja), Object.keys(en));
   assert.match(read(join(dir, "README.md")), /^# My Shop\n/);
   assert.doesNotMatch(read(join(dir, "README.md")), /notes feature is a sample/);
@@ -115,9 +125,67 @@ test("new static: the cache list loses the sample's files, the page is the skele
   assert.match(read(join(dir, "index.html")), /<title>Pad<\/title>/);
   assert.match(read(join(dir, "js/app.mjs")), /data-t/);
   assert.match(read(join(dir, "tests/e2e/app.e2e.test.mjs")), /test\('Open the app and see its name'/);
-  assert.deepEqual(Object.keys(JSON.parse(read(join(dir, "messages/en.json")))), ["app.name"]);
+  assert.deepEqual(Object.keys(JSON.parse(read(join(dir, "messages/en.json")))), ["app.name", "greet.name", "greet.submit", "greet.hello", "greet.empty"]);
   assert.doesNotMatch(read(join(dir, "js/store.mjs")), /'notes'/);
   assert.equal(detect(dir).stack, "static");
+});
+
+test("new web: UI SDK's web components with the agent bridge, an import map in base.html, htmx for the round-trip", () => {
+  const kits = fakeKits(), dir = target("greeter");
+  newProject({ kind: "web", dir, kits, git: false });
+  // the two packages' dist, licences and the import map; not the docs or skills (they stay in the kit for kit_search)
+  for (const f of ["static/ui-sdk/LICENSE", "static/ui-sdk/importmap.json", "static/ui-sdk/core/dist/layer.css", "static/ui-sdk/web/dist/agent.js", "static/ui-sdk/web/LICENSE"])
+    assert.ok(existsSync(join(dir, f)), f);
+  assert.ok(!existsSync(join(dir, "static/ui-sdk/core/docs")) && !existsSync(join(dir, "static/ui-sdk/core/skills")));
+  const base = read(join(dir, "app/templates/base.html"));
+  const map = JSON.parse(base.match(/<script type="importmap">([\s\S]*?)<\/script>/)[1]).imports;
+  assert.deepEqual(map, { "@ui-sdk/core": "/static/ui-sdk/core/dist/index.js", "@ui-sdk/web/agent": "/static/ui-sdk/web/dist/agent.js", "@ui-sdk/web/input": "/static/ui-sdk/web/dist/entries/input.js" });
+  assert.ok(base.indexOf("importmap") < base.indexOf('src="/static/ui.mjs"') && base.indexOf('src="/static/ui.mjs"') < base.indexOf("</head>"), "the map comes before the module, in the head");
+  assert.match(base, /layer\.css/);
+  // the bridge is created before the components are imported
+  const ui = read(join(dir, "static/ui.mjs"));
+  assert.ok(ui.indexOf("./agent.mjs") < ui.indexOf("@ui-sdk/web/input"));
+  assert.match(read(join(dir, "static/agent.mjs")), /window\.uiAgent = createAgent\(\)/);
+  const page = read(join(dir, "app/templates/pages/index.html"));
+  assert.match(page, /hx-post="\/greet"/); assert.match(page, /<ui-input><input/); assert.match(page, /<ui-button><button type="submit"/);
+  assert.doesNotMatch(page + ui, /react/i);
+  assert.match(read(join(dir, "app/main.py")), /@app\.post\("\/greet"/);
+  assert.match(read(join(dir, "app/logic/greeting.py")), /def clean_name/);
+  // the scenarios and their e2e tests, the agent's included
+  const scenarios = read(join(dir, "SCENARIOS.md")), e2e = read(join(dir, "tests/e2e/test_app_e2e.py"));
+  for (const [title, fn] of [["Greet someone", "test_greet_someone"], ["An agent greets someone through the UI bridge", "test_an_agent_greets_someone_through_the_ui_bridge"]]) {
+    assert.match(scenarios, new RegExp(`### Scenario: ${title}\n`)); assert.match(e2e, new RegExp(`def ${fn}\\(`));
+  }
+  assert.match(e2e, /window\.uiAgent\.snapshot\(\)/); assert.match(e2e, /action: 'press'/);
+  assert.match(read(join(dir, "static/sw.js")), /"\/static\/ui\.mjs"/);
+});
+
+test("new static: the import map in index.html, the bridge first in app.mjs, the greeting a pure function, serve.py", () => {
+  const kits = fakeKits(), dir = target("pad");
+  newProject({ kind: "static", dir, kits, git: false });
+  const page = read(join(dir, "index.html"));
+  assert.doesNotMatch(page, /__UI_SDK_IMPORTMAP__/);
+  const map = JSON.parse(page.match(/<script type="importmap">([\s\S]*?)<\/script>/)[1]).imports;
+  assert.equal(map["@ui-sdk/web/agent"], "./vendor/ui-sdk/web/dist/agent.js");
+  assert.ok(existsSync(join(dir, "vendor/ui-sdk/web/dist/agent.js")) && existsSync(join(dir, "vendor/ui-sdk/core/dist/layer.css")));
+  assert.match(page, /<ui-field[\s\S]*<ui-input><input[\s\S]*<ui-button>/);
+  const app = read(join(dir, "js/app.mjs"));
+  assert.ok(app.indexOf("./agent.mjs") < app.indexOf("@ui-sdk/web/field"), "the bridge is created before the components connect");
+  assert.match(read(join(dir, "js/ui-sdk.d.ts")), /interface Window \{ uiAgent/);
+  assert.match(read(join(dir, "js/logic/greeting.mjs")), /export const greet/);
+  for (const f of ["tests/greeting.test.mjs", "tests/ui-sdk.test.mjs", "serve.py"]) assert.ok(existsSync(join(dir, f)), f);
+  assert.match(read(join(dir, "tests/e2e/app.e2e.test.mjs")), /test\('An agent greets someone through the UI bridge'/);
+  assert.match(read(join(dir, "sw.js")), /'js\/agent\.mjs'/);
+  assert.deepEqual(Object.keys(JSON.parse(read(join(dir, "messages/ja.json")))), ["app.name", "greet.name", "greet.submit", "greet.hello", "greet.empty"]);
+});
+
+test("new: a kit without UI SDK is refused for web and static (sync the kit's branch), before anything is written", () => {
+  const kits = fakeKits(), lib = join(kits, "pi-local-harness/kit/libraries.json");
+  writeFileSync(lib, JSON.stringify({ libraries: JSON.parse(read(lib)).libraries.filter((l) => l.name !== "ui-sdk") }));
+  const dir = target();
+  assert.throws(() => newProject({ kind: "web", dir, kits }), /no UI SDK.*AGENTBOX_KITS_REF/);
+  assert.ok(!existsSync(dir));
+  newProject({ kind: "web", dir, kits, sample: true, git: false });   // the starter's own sample needs no UI SDK
 });
 
 test("new: a non-empty folder, an unknown kind or a missing kit is refused", () => {

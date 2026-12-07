@@ -38,7 +38,15 @@ kind gets **REUSE FIRST** and **works first, faster later**.
 
 The owner's kits, copied to `~/.local/share/agentbox-kits` (from `~/Code/<kit>` when there, else GitHub) and indexed
 together: coding-core, test-core, visual-core, Pi WorkStation's kit (151 App Blocks, starters, pinned libraries such as
-htmx), gaming-core, p2p-core, link-core, jp-core. 238 entries on 2026-12-07.
+htmx and UI SDK), gaming-core, p2p-core, link-core, jp-core. 238 entries on 2026-12-07; 312 once the libraries' own
+guides are indexed too (a library in `libraries.json` lists them in `upstream_guides` and `guide_folders`: htmx's skills,
+UI SDK's agent skill and its component pages, each a `library guide` entry that `kit_search` finds).
+
+A kit's open pull request can be used before it is merged: `agentbox kits sync --ref BRANCH` (or
+`AGENTBOX_KITS_REF=BRANCH agentbox kits sync`) takes BRANCH for each kit that has it, from the local checkout's branch
+first, else GitHub's, and the checkout's HEAD (or GitHub's default branch) for the others; `agentbox kits list` shows
+`@BRANCH` beside each kit synced from one. A later `agentbox kits sync` with no ref goes back to HEAD. The 2026-12
+library updates are on `libs-2026-12` in coding-core, test-core, visual-core, gaming-core and pi-local-harness.
 
 ## 3. The tools (`extensions/kits`, on for every model; `AGENTBOX_KITS=0` turns it off)
 
@@ -77,6 +85,38 @@ repository with a first commit), with two differences:
 - `.agentbox/stack.json` `{"stack": KIND, "from": "<kit commit>", "kit": "pi-local-harness", "sample": false}` marks the
   stack, so `lib/stack.mjs` sees the project as on the house stack and gives it the house checks.
 
+### The UI: UI SDK web components with the agent bridge (owner, 2026-12-07)
+
+> "for the ui in the base builds, I want add this: https://github.com/vercel-labs/ui no react, just the agent
+> interaction enabled UI."
+
+`web` and `static` build their page's interactive part from UI SDK (`@ui-sdk/core` + `@ui-sdk/web`, Apache-2.0, beta;
+vendored in the kit at `vendor/ui-sdk-0.1.0-beta.24`, card `cards/ui-sdk.md`): `<ui-field>`, `<ui-input>` and
+`<ui-button>` around native elements that Basecoat styles (the `<ui-*>` wrappers are `display: contents`, so
+Basecoat's `.input` and `.btn` apply unchanged). No React and no build step: the packages' ES modules are copied
+into the project (`static/ui-sdk/` for web, `vendor/ui-sdk/` for static, dist and licences only; the docs stay in the
+kit) and the page carries an import map with every entry (`importMap()` in `lib/new.mjs`, from the kit's
+`importmap.json`). The agent bridge is created before the components connect (`agent.mjs`, imported first) and
+exposed as `window.uiAgent`: `uiAgent.snapshot()` lists every component with its label, state and actions, and
+`uiAgent.act({ steps })` calls them.
+
+The small app is a greeting: a name field and a Greet button. In web, htmx still does the server round-trip (the form
+posts to `/greet`, which answers with a fragment; `app/logic/greeting.py` is the pure rule); in static, `js/app.mjs`
+answers with `js/logic/greeting.mjs`. Three scenarios, each with its e2e test: open the app and see its name; greet
+someone (a person types and presses); an agent greets someone through the UI bridge (the test reads
+`uiAgent.snapshot()`, checks the field and the button are listed, runs `uiAgent.act()` with `setValue` and `press`,
+and waits for the greeting). Also: `tests/test_app.py` / `tests/ui-sdk.test.mjs` check the import map points at files
+that exist and that every module the page imports by name is mapped; static gets `js/ui-sdk.d.ts` (types for the
+entries it imports, since the kit drops the packages' .d.ts files) so `tsc` stays strict, and `serve.py`, because
+`python3 -m http.server` (a listen queue of 5) resets connections when the page loads UI SDK's ~130 modules at once.
+A kit without UI SDK is refused for web and static (sync the kit's branch); `--sample` keeps the kit's own starter
+page, which does not load UI SDK yet.
+
+Checked 2026-12-07 on projects built from the synced `libs-2026-12` kits: web `pytest` 11 passed + 3 e2e skipped in
+agentbench-ladder's runtime (no Playwright there), 14 passed in the project's own `uv` environment (Playwright 1.56, the
+3 e2e tests included), pyright clean; static `node --test` 8 passed + 3 skipped, the 3 e2e tests passed with
+test-core's Playwright (`NODE_PATH=~/Code/test-core/node_modules`), `tsc` clean; `agentbox check` clean on both.
+
 `--name NAME` (default: from the folder) goes into the messages, the manifest, the README and the page title;
 a non-empty folder is refused. It prints how to run the app and its tests.
 
@@ -109,6 +149,9 @@ agentbox-build-noreuse` (agentbox-build with `AGENTBOX_BUILD_REUSE=0`), and `res
 `results/reuse-ab.md` (hidden tests, milestones, wall time, what REUSE chose).
 
 ## 8. Next
+
+- After the kits' `libs-2026-12` pull requests merge: `agentbox kits sync` with no ref. Pi WorkStation's own starters
+  (`kit/starter*`) could load UI SDK the same way.
 
 - Run `results/reuse_ab.py` (needs the GPU queue) and keep REUSE on only where it helps.
 - A project that starts empty in build mode is "new" for the whole build (kind decided once): it gets the house

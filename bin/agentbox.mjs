@@ -84,7 +84,7 @@ Long work (a feature built overnight, step by step, a judge after every step):
   agentbox build "REQUEST"  plan, then test-first todos (red, green, refactor), judged; agentbox build status
   agentbox queue add "REQUEST" [--after ID]   builds one after another; agentbox queue lists them
 
-Projects on the house stack (the kits: agentbox kits sync | list | search WORDS):
+Projects on the house stack (the kits: agentbox kits sync [--ref BRANCH] | list | search WORDS):
   agentbox new web|static|tui [DIR]  start a project from the kit's starter (--sample keeps its sample notes app)
   agentbox check [DIR]      the house stack's architecture checks: e2e coverage, pure logic modules, integer cents...
 
@@ -515,7 +515,10 @@ async function main(argv) {
         kits: process.env.AGENTBOX_KITS !== "0" ? PARTS.kits : null });
     case "kits": {   // the pre-made solutions (lib/kits.mjs)
       const sub = a.rest[0] ?? "list";
-      if (sub === "sync") return void syncKits();
+      if (sub === "sync") {   // --ref BRANCH or AGENTBOX_KITS_REF: each kit's BRANCH where it has one (a kit's open pull request)
+        const i = a.rest.indexOf("--ref");
+        return void syncKits(i > 0 ? { ref: a.rest[i + 1] || "" } : {});
+      }
       if (sub === "search") {
         const q = a.rest.slice(1).join(" ");
         for (const e of searchKits(q, 10)) console.log(`${e.id}  [${e.kind}]\n    ${String(e.text).slice(0, 160)}`);
@@ -523,7 +526,7 @@ async function main(argv) {
       }
       if (!existsSync(KITS_INDEX)) return console.log("no kits yet: agentbox kits sync");
       const idx = JSON.parse(readFileSync(KITS_INDEX, "utf8"));
-      for (const k of idx.kits) console.log(`${k.name.padEnd(18)} ${k.commit.padEnd(20)} ${String(k.entries).padStart(4)} entries  ${k.what}`);
+      for (const k of idx.kits) console.log(`${k.name.padEnd(18)} ${(k.commit + (k.ref ? ` @${k.ref}` : "")).padEnd(20)} ${String(k.entries).padStart(4)} entries  ${k.what}`);
       return console.log(`\n${idx.entries.length} entries, built ${idx.built.slice(0, 16)}; agentbox kits search WORDS`);
     }
     case "new":   // a project on the house stack, from the kit's starter (lib/new.mjs)
