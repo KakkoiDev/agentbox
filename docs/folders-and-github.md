@@ -37,8 +37,8 @@ The rules, in the broker (the model cannot change them): origin is `github.com/L
 only; any other owner or host is refused); the folder is the session's folder or a granted read-write one; no push of
 the default branch or a detached HEAD; no force (the broker builds every command, nothing is passed through); no other
 git or gh command; the only branch deleted is the merged PR's head; merge only with `--github-merge checks`, an open PR
-whose head is in LOGIN's repository, and every check passed or skipped (none failed or pending; a repository without
-checks merges). git and gh run with the person's own login (`gh auth`), which stays outside the sandbox (ai-core
+whose head is in LOGIN's repository, at least one check passed and every other passed or skipped (none failed or
+pending; a repository without CI is never merged by the agent: the owner merges it, or adds CI). git and gh run with the person's own login (`gh auth`), which stays outside the sandbox (ai-core
 denies `~/.config/gh`). Every request, done or refused, is appended to `~/.local/state/agentbox/github.jsonl`
 (`AGENTBOX_GITHUB_LOG` moves it): time, folder, repo, action, result.
 

@@ -121,6 +121,10 @@ test("pr_merge: only when every check passed; never with merge never; never anot
   assert.match(r.error, /not every check passed.*1 failed/);
   s.set({ pr: PR, checks: [{ name: "test", bucket: "pass" }, { name: "lint", bucket: "pending" }] });
   assert.match((await s.broker().handle({ action: "pr_merge", cwd: s.work })).error, /1 pending/);
+  s.set({ pr: PR, checks: [] });
+  assert.match((await s.broker().handle({ action: "pr_merge", cwd: s.work })).error, /no passing check/);
+  s.set({ pr: PR, checks: [{ name: "docs", bucket: "skipping" }] });
+  assert.match((await s.broker().handle({ action: "pr_merge", cwd: s.work })).error, /no passing check/);
   s.set({ pr: { ...PR, isCrossRepository: true, headRepositoryOwner: { login: "stranger" } }, checks: [{ name: "test", bucket: "pass" }] });
   assert.match((await s.broker().handle({ action: "pr_merge", cwd: s.work })).error, /another repository/);
   s.set({ pr: PR, checks: [{ name: "test", bucket: "pass" }] });
