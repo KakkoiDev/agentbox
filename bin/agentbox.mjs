@@ -5,6 +5,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { createTrace, traceMode } from "../lib/trace.mjs";
 import { traceCmd } from "../lib/trace-cli.mjs";
+import { evolutionCmd } from "../lib/evolution-cli.mjs";
 import { existsSync, mkdirSync, readFileSync, writeFileSync, realpathSync, openSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -98,7 +99,8 @@ Setup and more:
   agentbox doctor           check the setup (pi, Ollama, each model's context window, DeepSeek key)
   agentbox update           install the latest agentbox
   agentbox install SOURCE   add a pi package to agentbox's own pi config
-  agentbox trace [list|summary|path]  inspect private local execution traces
+  agentbox trace [list|summary|compare|path]  inspect private local execution traces
+  agentbox evolve help      controlled evolutionary research campaigns
   agentbox report           turn this folder's last session into an issue on agentbench (you edit it first)
   agentbox spent | proxy    DeepSeek's cost so far | serve its proxy on 127.0.0.1:${DEEPSEEK_PORT} (started for you)
   agentbox help [COMMAND]   this help, or more on one command: agentbox help use
@@ -146,7 +148,7 @@ TOPICS.check = CHECK_HELP;
 TOPICS.list = TOPICS.ls = TOPICS.model = TOPICS.models;
 TOPICS.continue = TOPICS.resume = TOPICS.sessions;
 
-const COMMANDS = ["help", "models", "use", "harness", "doctor", "proxy", "spent", "install", "report", "update", "build", "queue", "kits", "new", "check", "trace"];
+const COMMANDS = ["help", "models", "use", "harness", "doctor", "proxy", "spent", "install", "report", "update", "build", "queue", "kits", "new", "check", "trace", "evolve"];
 const ALIASES = { list: "models", ls: "models", model: "models" };
 
 function editDistance(a, b) {
@@ -546,6 +548,8 @@ async function main(argv) {
     }
     case "trace":
       return traceCmd(a.rest, join(STATE, "traces"));
+    case "evolve":
+      return evolutionCmd(a.rest, join(STATE, "evolution"), PKG).catch(e => die(e.message));
     case "report":
       return report(a);
     case "build":
