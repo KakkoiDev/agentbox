@@ -286,6 +286,8 @@ export function stuckPattern(steps) {
 const textOf = content => (content || []).filter(part => part?.type === "text").map(part => part.text || "").join("\n");
 const isCode = path => !/\.(md|markdown)$/i.test(path);
 
+import { budgetStopped } from "../execution-budget/budget.mjs";
+
 export function installCodingBoost(pi, opts = options(), { now = () => Date.now() } = {}) {
   const stats = { prompts: 0, guides: 0, wakes: 0, unverified: 0, reviews: 0, editHints: 0, loops: 0, perfChecks: 0, rereads: 0 };
   if (!opts.enabled) return { stats };
@@ -385,6 +387,7 @@ export function installCodingBoost(pi, opts = options(), { now = () => Date.now(
   });
 
   pi.on("agent_before_settle", (event, ctx) => {
+    if (budgetStopped()) return undefined;
     if (event?.outcome !== "completed" || event?.continue) return undefined;
     const asking = /\?\s*$/.test(lastAnswer.trim());
     const continueWith = (reason, content) => {
