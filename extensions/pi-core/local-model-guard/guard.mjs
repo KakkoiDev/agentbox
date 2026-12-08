@@ -26,6 +26,7 @@
 //    thinking is off (PI_GUARD_GPT_OSS_EFFORT; pi sends none, so Ollama uses medium), the working folder's files in the system
 //    prompt (it opened every agentic-v1 task by reading "" as a file), and a hint when read is given
 //    a folder.
+import { budgetStopped } from "../execution-budget/budget.mjs";
 import { appendFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { classifyTurn, turnRecovery, parseTextToolCalls, createStallWatch, createReasoningWatch, requestAdjustments } from "@kakkoidev/ai-core";
@@ -301,7 +302,7 @@ export function installLocalModelGuard(pi, opts = options(), { now = () => Date.
   });
 
   pi.on("agent_before_settle", (event, ctx) => {
-    if (event?.continue) return undefined;
+    if (budgetStopped() || event?.continue) return undefined;
     if (event?.outcome === "error" && brokenJson && opts.toolJsonRetry) {
       brokenJson = false;
       if (mutated) { record("not-retried", ctx, { reason: "broken tool JSON after a change" }); return undefined; }
@@ -322,7 +323,7 @@ export function installLocalModelGuard(pi, opts = options(), { now = () => Date.
   });
 
   pi.on("agent_end", (_event, ctx) => {
-    if (!opts.compactAt || compacted || stalled) return;
+    if (budgetStopped() || !opts.compactAt || compacted || stalled) return;
     let usage;
     try { usage = ctx?.getContextUsage?.(); } catch {}
     if (!usage?.tokens || !usage.contextWindow || usage.tokens <= opts.compactAt * usage.contextWindow) return;
@@ -336,7 +337,7 @@ export function installLocalModelGuard(pi, opts = options(), { now = () => Date.
   pi.on("agent_settled", (event, ctx) => {
     clearTimer();
     const reason = stalled;
-    if (!reason || !event?.aborted) return;
+    if (budgetStopped() || !reason || !event?.aborted) return;
     stalled = null;
     if (reason === "thinking-budget") {   // its own allowance (maxBudgetStops), counted where it stopped the turn
       stats.nudged++;

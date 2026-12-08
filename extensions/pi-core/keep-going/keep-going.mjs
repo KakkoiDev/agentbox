@@ -126,6 +126,8 @@ export function rulesFor(model, opts = options()) {
 
 const modelId = ctx => ctx?.model?.id ?? ctx?.model?.name ?? "";
 
+import { budgetStopped } from "../execution-budget/budget.mjs";
+
 export function installKeepGoing(pi, base = options(), { now = () => Date.now() } = {}) {
   let opts = base;
   let lastStop = null, lastThinking = "", nudges = 0, calls = 0, wrote = false, drafts = 0;
@@ -162,7 +164,7 @@ export function installKeepGoing(pi, base = options(), { now = () => Date.now() 
   pi.on("agent_settled", event => {
     if (!cut) return;
     cut = false; turnStart = null;
-    if (!event?.aborted) return;
+    if (budgetStopped() || !event?.aborted) return;
     nudges++; lastStop = null; resending = true;
     if (opts.cutThinking && savedLevel === null) {
       try {
@@ -188,7 +190,7 @@ export function installKeepGoing(pi, base = options(), { now = () => Date.now() 
     return { content: [...(event.content || []), { type: "text", text: `\n${draftNote(calls)}` }] };
   });
   pi.on("agent_before_settle", event => {
-    if (event?.continue || event?.outcome !== "completed" || lastStop !== "length" || nudges >= opts.maxNudges) return undefined;
+    if (budgetStopped() || event?.continue || event?.outcome !== "completed" || lastStop !== "length" || nudges >= opts.maxNudges) return undefined;
     nudges++; lastStop = null;
     const content = lengthNote(lastThinking, opts.carry); lastThinking = "";
     return { entries: [...(event.entries || []), { type: "custom_message", customType: "keep-going", content, display: true }], continue: true };

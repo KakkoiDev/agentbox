@@ -39,6 +39,7 @@ const PARTS = {
   "stay-inside": join(PKG, "extensions/pi-core/stay-inside/index.ts"),
   "check-sums": join(PKG, "extensions/pi-core/check-sums/index.ts"),
   "local-model-guard": join(PKG, "extensions/pi-core/local-model-guard/index.ts"),
+  "execution-budget": join(PKG, "extensions/pi-core/execution-budget/index.ts"),
   "coding-boost": join(PKG, "extensions/pi-core/coding-boost/index.ts"),
   "verify": join(PKG, "extensions/pi-core/verify/index.ts"),
   "async-rewake": join(PKG, "extensions/pi-core/async-rewake/extension/index.ts"),
@@ -320,6 +321,8 @@ async function run(a) {
   const t = chooseThinking({ asked: a.thinking, session: session?.thinking, configured: user.thinking, reasoning: thinks(cfg.providers, model) });
   const thinking = t.level;
   const exts = extensionsFor(model, user.extensions ?? []);
+  if (process.env.PI_EXEC_BUDGET === "1" && !exts.some(e => e.part === "execution-budget"))
+    exts.push({ part: "execution-budget", path: PARTS["execution-budget"], why: "supervisor execution allowance" });
   const gh = a.github || a.githubOwner ? { owner: a.githubOwner ?? user.github?.owner, merge: a.githubMerge ?? user.github?.merge ?? "never" } : null;
   if (gh) exts.push({ part: "github", path: PARTS.github, why: `push and pull requests on ${gh.owner}'s repositories (merge: ${gh.merge})` });
   // one line on what this run is: the model and why, thinking, the sandbox, the harness parts
