@@ -5,7 +5,7 @@
   "type": "module",
   "license": "MIT",
   "bin": { "agentbox": "bin/agentbox.mjs" },
-  "files": ["bin", "lib", "extensions", "README.md", "LICENSE"],
+  "files": ["bin", "lib", "extensions", "docs", "README.md", "LICENSE"],
   "engines": { "node": ">=20" },
   "os": ["darwin"],
   "scripts": {
