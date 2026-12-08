@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { installKeepGoing, options, rulesFor, lengthNote, LENGTH_NUDGE, RULES, CARRY, DRAFT_AFTER, TURN_SECONDS, TIME_NUDGE, CUT_THINKING } from "../keep-going.mjs";
+import { installKeepGoing, options, rulesFor, lengthNote, LENGTH_NUDGE, RULES, CARRY, DRAFT_AFTER, TURN_SECONDS, TIME_NUDGE, CUT_THINKING, tuned, BASH_WRITE } from "../keep-going.mjs";
 
 function fakePi() {
   const handlers = {};
@@ -177,7 +177,26 @@ test("no draft note once something was written, or when turned off", () => {
 });
 
 test("flint gets terse, budget and ship (2026-12-07); other models none", () => {
-  assert.deepEqual(rulesFor("flint-1.1:40b-ud-q3_k_xl", options({})), ["terse", "budget", "ship"]);
+  assert.deepEqual(rulesFor("flint-1.1:40b-ud-q3_k_xl", options({})), ["terse", "budget", "ship", "local", "spec"]);
   assert.deepEqual(rulesFor("qwen3.8:27b-mlx", options({})), []);
   assert.match(RULES.terse, /terse/i);
+});
+
+test("Flint's profile: 300 s turn cut and draft note after 6 calls, unless the environment chose", () => {
+  const t = tuned("flint-1.1:40b-ud-q3_k_xl", options({}));
+  assert.equal(t.turnMs, 300000);
+  assert.equal(t.draftAfter, 6);
+  const e = tuned("flint-1.1:40b-ud-q3_k_xl", options({ PI_KEEP_GOING_TURN_SECONDS: "900", PI_KEEP_GOING_DRAFT_AFTER: "15" }));
+  assert.equal(e.turnMs, 900000);
+  assert.equal(e.draftAfter, 15);
+  const o = tuned("qwen3.8:27b", options({}));
+  assert.equal(o.turnMs, TURN_SECONDS * 1000);
+  assert.equal(o.draftAfter, DRAFT_AFTER);
+});
+
+test("bash commands that write files count as writing", () => {
+  for (const c of ["cat > calc.py <<'EOF'\nx\nEOF", "echo hi >> notes.md", "tee out.txt < a", "sed -i '' 's/a/b/' f.py",
+    "python3 -c \"open('f.py','w').write('x')\"", "cp a b", "mkdir src"]) assert.ok(BASH_WRITE.test(c), c);
+  for (const c of ["python3 -m pytest -q 2>&1 | tail", "ls -la", "cat calc.py", "grep -n foo f.py >/dev/null", "node t.js 2>&1",
+    "test $a -gt 1"]) assert.ok(!BASH_WRITE.test(c), c);
 });

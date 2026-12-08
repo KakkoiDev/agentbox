@@ -61,6 +61,17 @@ export const RULES = {
     "when the turn ends. If a question needs more than that, write code or a quick script that answers it instead.",
   terse: "## Be terse\nKeep your reasoning short: decide and act with a tool call instead of deliberating. Answers and " +
     "summaries in one or two lines; code without commentary around it.",
+  // 2026-12-08 (Flint 1.1 agentic failures, fast screen + smoke): forth spent 335 of 600 s looking for the hidden tests
+  // (curl to exercism, find /, grep -r), money-multicurrency 3 of 9 calls searching the disk for a reference; calc-evaluator
+  // lost a spec test to a denied /tmp write, forth tripped on macOS's missing `timeout`.
+  local: "## Work inside the task\nEverything you need is in the task and the workspace. Hidden tests and reference " +
+    "solutions are not on this machine or on the network: do not search the disk (find /, grep -r /) or the web for them. " +
+    "Put scratch files in the workspace (/tmp may be read-only). macOS has no `timeout` command.",
+  // 2026-12-08: calc-evaluator passed its one visible test and lost 2 hidden ones to a bug any function call with two
+  // arguments shows (min(4, 9)); forth passed the visible 3 and lost 5 hidden on spec cases it never tried.
+  spec: "## Test the spec, not only the sample\nThe visible tests are a sample; the grader checks every requirement " +
+    "and example in the task. Once they pass, write one assert per requirement or example from the task into a test " +
+    "file in the workspace, run it, and fix what fails.",
   ship: "## Ship, then improve\nYou are an experienced engineer who ships. An imperfect draft that runs beats a perfect " +
     "plan: write the draft, run the tests, fix what fails. Doubt is answered by running code, not by thinking longer.",
 };
@@ -70,7 +81,12 @@ export const PROFILES = [
   // 2026-12-07 (owner: "Flint 1.1 seems like the superior choice ... make its answers terse, like we did for other models";
   // "run smoke tests with all the improvements that we found out for the inklings 2 model"): Inkling's two rules plus terse
   // (agentbench's TERSE style); Flint's quick check wrote 396 tokens an answer against Inkling's ~165
-  { id: "flint", match: model => /^flint(?::|-|$)/i.test(model ?? ""), rules: ["terse", "budget", "ship"] },
+  // 2026-12-08 (Flint 1.1 transcripts, agentic-v4/v5/v6): it ignores the 300-word budget by 15-40x (thinking turns of
+  // 250-650 s, 22-86k characters) and makes only 7-12 tool calls a task, so the turn cut at 600 s and the draft note at
+  // 20 calls never fired; money-multicurrency and regex-engine ended with nothing written. Flint gets a 300 s turn cut,
+  // the draft note after 6 calls, and the local and spec rules.
+  { id: "flint", match: model => /^flint(?::|-|$)/i.test(model ?? ""), rules: ["terse", "budget", "ship", "local", "spec"],
+    turnSeconds: 300, draftAfter: 6 },
 ];
 
 export function options(env = process.env) {
@@ -79,6 +95,8 @@ export function options(env = process.env) {
     maxNudges: Number.isFinite(n) && n >= 0 ? n : 3,
     carry: Number.isFinite(Number(env.PI_KEEP_GOING_CARRY)) && env.PI_KEEP_GOING_CARRY !== undefined && env.PI_KEEP_GOING_CARRY !== "" ? Number(env.PI_KEEP_GOING_CARRY) : CARRY,
     rules: (env.PI_KEEP_GOING_RULES ?? "auto").trim(),   // auto (by model) | off | a comma list of rule names
+    draftSet: !!env.PI_KEEP_GOING_DRAFT_AFTER,
+    turnSet: env.PI_KEEP_GOING_TURN_SECONDS !== undefined && env.PI_KEEP_GOING_TURN_SECONDS !== "",
     draftAfter: Number.isFinite(Number(env.PI_KEEP_GOING_DRAFT_AFTER)) && env.PI_KEEP_GOING_DRAFT_AFTER ? Number(env.PI_KEEP_GOING_DRAFT_AFTER) : DRAFT_AFTER,   // 0 = off
     // seconds a turn may only think before it is stopped and told to act (0 = off)
     turnMs: (env.PI_KEEP_GOING_TURN_SECONDS !== undefined && env.PI_KEEP_GOING_TURN_SECONDS !== "" && Number(env.PI_KEEP_GOING_TURN_SECONDS) >= 0
@@ -89,6 +107,17 @@ export function options(env = process.env) {
   };
 }
 
+// A profile's own turn cut and draft point, unless the environment chose them.
+export function tuned(model, opts) {
+  const p = PROFILES.find(x => x.match(model));
+  return { ...opts,
+    turnMs: !opts.turnSet && p?.turnSeconds !== undefined ? p.turnSeconds * 1000 : opts.turnMs,
+    draftAfter: !opts.draftSet && p?.draftAfter !== undefined ? p.draftAfter : opts.draftAfter };
+}
+
+// 2026-12-08: Flint writes files with bash (cat > f <<EOF, tee, sed -i), which the draft note did not count as writing.
+export const BASH_WRITE = /(^|[^0-9&>])>>?\s*(?!&|\/dev\/)[^\s|&;]|\btee\b|\bsed\s+(-\w*\s+)*-i|\b(cp|mv|touch|mkdir|patch)\s|\bopen\([^)]*['"][wa]/;
+
 export function rulesFor(model, opts = options()) {
   if (opts.rules === "off") return [];
   if (opts.rules !== "auto") return opts.rules.split(",").map(s => s.trim()).filter(r => RULES[r]);
@@ -97,7 +126,8 @@ export function rulesFor(model, opts = options()) {
 
 const modelId = ctx => ctx?.model?.id ?? ctx?.model?.name ?? "";
 
-export function installKeepGoing(pi, opts = options(), { now = () => Date.now() } = {}) {
+export function installKeepGoing(pi, base = options(), { now = () => Date.now() } = {}) {
+  let opts = base;
   let lastStop = null, lastThinking = "", nudges = 0, calls = 0, wrote = false, drafts = 0;
   let turnStart = null, acting = false, streamed = "", cut = false, resending = false, savedLevel = null;
   const restoreLevel = () => {
@@ -109,6 +139,7 @@ export function installKeepGoing(pi, opts = options(), { now = () => Date.now() 
   pi.on("before_agent_start", (event, ctx) => {
     if (resending) resending = false;   // keep-going's own follow-up: the same task, same counts
     else { nudges = 0; calls = 0; wrote = false; drafts = 0; restoreLevel(); }
+    opts = tuned(modelId(ctx), base);
     const rules = rulesFor(modelId(ctx), opts);
     if (!rules.length || typeof event?.systemPrompt !== "string") return undefined;
     return { systemPrompt: `${event.systemPrompt}\n\n${rules.map(r => RULES[r]).join("\n\n")}` };
@@ -151,6 +182,7 @@ export function installKeepGoing(pi, opts = options(), { now = () => Date.now() 
     calls++;
     restoreLevel();   // it acted: the thinking level it had before a turn-time cut
     if ((event?.toolName === "write" || event?.toolName === "edit") && !event.isError) wrote = true;
+    if (event?.toolName === "bash" && !event.isError && BASH_WRITE.test(String(event?.input?.command ?? ""))) wrote = true;
     if (wrote || !opts.draftAfter || drafts >= 2 || calls < opts.draftAfter * (drafts + 1)) return undefined;
     drafts++;
     return { content: [...(event.content || []), { type: "text", text: `\n${draftNote(calls)}` }] };
