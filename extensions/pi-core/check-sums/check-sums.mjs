@@ -1,3 +1,4 @@
+import { traceDecision } from "../../../lib/trace.mjs";
 // check-sums: a written-out sum in the final answer is recomputed before the answer goes out (agentbox 0.5.5, 2026-12-08).
 //
 // Flint 1.1, told in its rules to compute totals with python3, added two budget CSVs in its head twice in a row and
@@ -56,6 +57,7 @@ export function installCheckSums(pi, env = process.env) {
     const wrong = wrongSums(lastText);
     if (!wrong.length) return undefined;
     used = true;
+    traceDecision("check-sums", "arithmetic_correction", { count: wrong.length, wrong });
     return { entries: [...(event.entries || []), { type: "custom_message", customType: "check-sums", content: note(wrong), display: true }], continue: true };
   });
 }

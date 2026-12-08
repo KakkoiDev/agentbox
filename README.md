@@ -141,3 +141,21 @@ MIT
 For unattended runs, set `PI_EXEC_BUDGET=1`, `AGENTBOX_DEADLINE` (absolute Unix seconds), `PI_EXEC_MAX_TOOLS`, `PI_EXEC_MAX_REASONING_CHARS`, `PI_EXEC_MAX_OUTPUT_TOKENS`, and optionally `PI_EXEC_FINALIZE_SECONDS` (default 15). AgentBox loads the execution-budget extension automatically when enabled. It vetoes tools before execution, blocks repeated identical failures/unchanged reads, shortens bash timeouts, reserves final response time and bounds recognized local OpenAI-compatible Ollama payloads. Unsupervised sessions retain existing benchmark-tuned behavior. Tool counters cover one Pi process; supervisors must pass remaining allowances across processes. Usage fields are counted only when provided. This is not a sandbox or a guarantee of exactly-once external operations.
 
 The optional `PI_EXEC_MAX_TOTAL_OUTPUT_TOKENS` limits cumulative reported output tokens; adapters that do not report usage remain bounded by the deadline and reasoning-character guard. `PI_EXEC_TELEMETRY=1` writes count-only stop/summary records to stderr for supervisors, without tool arguments or output text.
+
+## Private execution traces for model research
+
+Every normal AgentBox run now records a local trace by default (including interactive, print, and build/queue child runs). Files are in `~/.local/share/agentbox/traces/<run-id>/` (or `$AGENTBOX_HOME/traces`): separate launcher and Pi JSONL files, schema version, sequence numbers, UTC timestamps, monotonic elapsed times, model/thinking settings, prompts, provider payloads as observed by the extension, conversation messages, streamed reasoning/text, tool intents/starts/results/ends, durations, retries, harness decisions, token counts and cost when reported. Build steps share a parent ID. Pi session files remain intact. Only reasoning exposed by the provider is available; missing token usage is not fabricated. Binary image/audio data is represented by a hash and size rather than duplicated. Provider-specific events or commands inside bash are not independent OS-level audit events. Build orchestrator state, judges and step outcomes are saved under a parent run ID; GitHub broker calls and results are recorded with durations. For the direct benchmark `build-main.mjs`, set `AGENTBOX_TRACE_ROOT` to a private, sandbox-writable directory outside the graded workspace (and optionally `AGENTBOX_TRACE=metadata`); otherwise it remains untraced.
+
+```
+agentbox trace list
+agentbox trace summary                 # JSON metrics for all runs
+agentbox trace summary RUN_ID
+agentbox trace compare                 # p50/p95 by model and thinking level; missing usage stays unknown
+agentbox trace path RUN_ID             # inspect original JSONL locally
+AGENTBOX_TRACE=metadata agentbox -p 'request' -m MODEL
+AGENTBOX_TRACE=off agentbox -p 'request' -m MODEL
+```
+
+Set `"trace": "metadata"` or `"trace": "off"` in `~/.config/agentbox/config.json` to change your default. Full mode is intended for local research: traces can contain private prompts, code, file contents, and tool output. Common credential patterns/fields are redacted on a best-effort basis; arbitrary secrets, especially split streaming deltas, can still appear. Never commit, publish or automatically upload these traces. Directories are 0700 and files 0600; the harness's existing writable state is not a tamper-proof audit vault. Keep the disk encrypted and use private encrypted backups if retaining indefinitely. There is no automatic deletion; monitor disk usage. A crash or SIGKILL may leave an incomplete final batch (up to roughly 100 ms for noncritical deltas); lifecycle/tool boundaries are flushed durably. A write error warns and stops recording without stopping the agent. Metadata mode omits content in these new traces, but does not disable Pi's existing session history. No hidden provider reasoning, external network logging, or telemetry service is added.
+
+A clean process shutdown is not proof of correctness. Compare groups only on equivalent tasks/hardware and use benchmark scores or saved build-judge outcomes to evaluate quality. Trace timings include instrumentation overhead and are not identical to untraced benchmarks.

@@ -1,3 +1,4 @@
+import { traceDecision } from "../../../lib/trace.mjs";
 // coding-boost: the coding habits pi-local-harness (plh) gives local models, as one pi extension.
 //
 // 1. Coding rules and a terse style (before_agent_start): short system-prompt sections from plh's AGENTS.md and
@@ -298,6 +299,7 @@ export function installCodingBoost(pi, opts = options(), { now = () => Date.now(
   const record = (event, ctx, data = {}) => {
     const entry = { event, at: new Date(now()).toISOString(), model: ctx?.model?.id, ...data };
     try { pi.appendEntry?.(ENTRY, entry); } catch {}
+    traceDecision("coding-boost", event, data);
     if (opts.log) try { appendFileSync(opts.log, JSON.stringify(entry) + "\n"); } catch {}
     if (ctx?.hasUI && ["woken", "unverified", "loop", "review"].includes(event)) ctx.ui?.notify?.(`Coding boost: ${data.reason || event}`, event === "unverified" ? "warning" : "info");
   };

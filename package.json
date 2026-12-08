@@ -9,7 +9,7 @@
   "engines": { "node": ">=20" },
   "os": ["darwin"],
   "scripts": {
-    "test": "node --test 'test/*.test.mjs' 'extensions/codex-compaction/test/*.test.mjs' 'extensions/pi-core/local-model-guard/test/*.test.mjs' 'extensions/pi-core/execution-budget/test/*.test.mjs' 'extensions/pi-core/keep-going/test/*.test.mjs' 'extensions/pi-core/stay-inside/test/*.test.mjs' 'extensions/pi-core/check-sums/test/*.test.mjs' 'extensions/pi-core/coding-boost/test/*.test.mjs' 'extensions/pi-core/async-rewake/test/*.test.js'"
+    "test": "node --test 'test/*.test.mjs' 'extensions/codex-compaction/test/*.test.mjs' 'extensions/pi-core/local-model-guard/test/*.test.mjs' 'extensions/pi-core/execution-budget/test/*.test.mjs' 'extensions/pi-core/trace/test/*.test.mjs' 'extensions/pi-core/keep-going/test/*.test.mjs' 'extensions/pi-core/stay-inside/test/*.test.mjs' 'extensions/pi-core/check-sums/test/*.test.mjs' 'extensions/pi-core/coding-boost/test/*.test.mjs' 'extensions/pi-core/async-rewake/test/*.test.js'"
   },
   "dependencies": {
     "@kakkoidev/ai-core": "github:KakkoiDev/ai-core#v0.5.2"
