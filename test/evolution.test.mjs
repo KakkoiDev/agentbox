@@ -1,6 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { validatePlan, validateSettings, normalizeResult, evaluatePair, mutationOptions, chooseMutation } from "../lib/evolution.mjs";
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, realpathSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { execFileSync } from "node:child_process";
+import { validatePlan, validateSettings, normalizeResult, evaluatePair, mutationOptions, chooseMutation, initCampaign, propose, archiveStatus, selectFinalist, runEvaluation } from "../lib/evolution.mjs";
 
 const plan={evaluator:"/research/agentbench",evaluator_commit:"a".repeat(40),model:"ollama/test:latest",
   development:{bench:"agentic-v1",tasks:["a","b","c"]},holdout:{bench:"agentic-v2",tasks:["x","y","z"]},
@@ -41,4 +45,24 @@ test("archive selection branches from evaluated parents without repeating config
   assert.equal(next.parent,"v-1");
   assert.equal(next.patch.thinking,"minimal");
   assert.throws(()=>chooseMutation({variants:[]}));
+});
+
+test("campaign archive preserves lineage, limits, and refuses unverified promotion", async t=>{
+  const tmp=realpathSync(mkdtempSync(join(tmpdir(),"evolution-test-")));
+  t.after(()=>rmSync(tmp,{recursive:true,force:true}));
+  const evaluator=join(tmp,"evaluator"),harness=join(tmp,"harness"),archive=join(tmp,"archive");
+  mkdirSync(evaluator);mkdirSync(harness);
+  writeFileSync(join(evaluator,"agent_bench.py"),"# fake evaluator; never executed\n");
+  const git=(...args)=>execFileSync("git",["-C",evaluator,...args],{encoding:"utf8",stdio:["ignore","pipe","pipe"]}).trim();
+  git("init");git("add",".");git("-c","user.name=Regression Test","-c","user.email=test@example.invalid","commit","-m","fixture");
+  for(const dir of ["bin","lib","extensions"])mkdirSync(join(harness,dir));
+  writeFileSync(join(harness,"package.json"),"{}");
+  initCampaign(archive,"study",{...plan,evaluator,evaluator_commit:git("rev-parse","HEAD"),max_variants:1},harness);
+  const id=await propose(archive,"study","baseline",{thinking:"low"},"Lower effort for equivalent work");
+  const state=archiveStatus(archive,"study");
+  assert.equal(state.variants.find(v=>v.id===id).parent,"baseline");
+  await assert.rejects(()=>propose(archive,"study",id,{terse:true},"Too many variants"),/budget exhausted/);
+  await assert.rejects(()=>selectFinalist(archive,"study",id),/development gate/);
+  await assert.rejects(()=>runEvaluation(archive,"study",id,"holdout",harness),/preselected finalist/);
+  await assert.rejects(()=>runEvaluation(archive,"study",id,"development",harness),/baseline first/);
 });
