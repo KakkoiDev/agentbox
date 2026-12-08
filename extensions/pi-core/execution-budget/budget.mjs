@@ -1,6 +1,7 @@
 // Opt-in, per-process execution budget. A supervisor supplies the absolute deadline and
 // remaining allowances. No model calls, external dependencies or tool-result content in telemetry.
 import { createHash } from "node:crypto";
+import { traceDecision } from "../../../lib/trace.mjs";
 
 const KEY = Symbol.for("agentbox.execution-budget.v1");
 const RULES = "Finish the requested work as soon as it is verified. Avoid repeated searches, planning and failed calls. Use exact computation for arithmetic. When the budget is low, verify the result and answer; report any incomplete work honestly.";
@@ -63,6 +64,7 @@ export function installExecutionBudget(pi, opts = options(), { now = Date.now } 
   const finishing = () => remaining() <= reserve;
   const record = (event, data = {}) => {
     try { pi.appendEntry?.("execution-budget", { event, ...data }); } catch {}
+    traceDecision("execution-budget", event, data);
     if (opts.telemetry && (event === "stop" || event === "summary"))
       console.error("MINI_EXECUTION_BUDGET " + JSON.stringify({ event, ...data }));
   };

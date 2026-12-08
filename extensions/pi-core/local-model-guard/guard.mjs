@@ -1,3 +1,4 @@
+import { traceDecision } from "../../../lib/trace.mjs";
 // local-model-guard: keeps local models on track in pi, using AI Core's turn policies.
 //
 // 1. Request fixes  (before_provider_request): e.g. Gemma 4 on Ollama ignores "thinking off"
@@ -150,6 +151,7 @@ export function installLocalModelGuard(pi, opts = options(), { now = () => Date.
   const record = (event, ctx, data = {}) => {
     const entry = { event, at: new Date(now()).toISOString(), model: ctx?.model?.id, ...data };
     try { pi.appendEntry?.(ENTRY, entry); } catch {}
+    traceDecision("local-model-guard", event, data);
     if (opts.log) try { appendFileSync(opts.log, JSON.stringify(entry) + "\n"); } catch {}
     if (ctx?.hasUI && event !== "adjusted") ctx.ui?.notify?.(`Local model guard: ${data.reason || event}`, "info");
   };

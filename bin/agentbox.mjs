@@ -2,7 +2,9 @@
 // agentbox: open the pi coding agent in the current folder, inside a macOS sandbox, set up for the model you give it.
 // What each model gets comes from bench results (ai-core's harness profiles, measured with agentbench).
 import { spawn, spawnSync } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
+import { createTrace, traceMode } from "../lib/trace.mjs";
+import { traceCmd } from "../lib/trace-cli.mjs";
 import { existsSync, mkdirSync, readFileSync, writeFileSync, realpathSync, openSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -40,6 +42,7 @@ const PARTS = {
   "check-sums": join(PKG, "extensions/pi-core/check-sums/index.ts"),
   "local-model-guard": join(PKG, "extensions/pi-core/local-model-guard/index.ts"),
   "execution-budget": join(PKG, "extensions/pi-core/execution-budget/index.ts"),
+  "trace": join(PKG, "extensions/pi-core/trace/index.ts"),
   "coding-boost": join(PKG, "extensions/pi-core/coding-boost/index.ts"),
   "verify": join(PKG, "extensions/pi-core/verify/index.ts"),
   "async-rewake": join(PKG, "extensions/pi-core/async-rewake/extension/index.ts"),
@@ -95,6 +98,7 @@ Setup and more:
   agentbox doctor           check the setup (pi, Ollama, each model's context window, DeepSeek key)
   agentbox update           install the latest agentbox
   agentbox install SOURCE   add a pi package to agentbox's own pi config
+  agentbox trace [list|summary|path]  inspect private local execution traces
   agentbox report           turn this folder's last session into an issue on agentbench (you edit it first)
   agentbox spent | proxy    DeepSeek's cost so far | serve its proxy on 127.0.0.1:${DEEPSEEK_PORT} (started for you)
   agentbox help [COMMAND]   this help, or more on one command: agentbox help use
@@ -142,7 +146,7 @@ TOPICS.check = CHECK_HELP;
 TOPICS.list = TOPICS.ls = TOPICS.model = TOPICS.models;
 TOPICS.continue = TOPICS.resume = TOPICS.sessions;
 
-const COMMANDS = ["help", "models", "use", "harness", "doctor", "proxy", "spent", "install", "report", "update", "build", "queue", "kits", "new", "check"];
+const COMMANDS = ["help", "models", "use", "harness", "doctor", "proxy", "spent", "install", "report", "update", "build", "queue", "kits", "new", "check", "trace"];
 const ALIASES = { list: "models", ls: "models", model: "models" };
 
 function editDistance(a, b) {
@@ -323,6 +327,9 @@ async function run(a) {
   const exts = extensionsFor(model, user.extensions ?? []);
   if (process.env.PI_EXEC_BUDGET === "1" && !exts.some(e => e.part === "execution-budget"))
     exts.push({ part: "execution-budget", path: PARTS["execution-budget"], why: "supervisor execution allowance" });
+  const recording = traceMode(process.env.AGENTBOX_TRACE ?? user.trace ?? "full");
+  if (recording !== "off" && !exts.some(e => e.part === "trace"))
+    exts.push({ part: "trace", path: PARTS.trace, why: "private local execution trace" });
   const gh = a.github || a.githubOwner ? { owner: a.githubOwner ?? user.github?.owner, merge: a.githubMerge ?? user.github?.merge ?? "never" } : null;
   if (gh) exts.push({ part: "github", path: PARTS.github, why: `push and pull requests on ${gh.owner}'s repositories (merge: ${gh.merge})` });
   // one line on what this run is: the model and why, thinking, the sandbox, the harness parts
@@ -337,6 +344,22 @@ async function run(a) {
   const env = { ...process.env, PI_CODING_AGENT_DIR: PI_HOME, TMPDIR: tmp + "/",
     AGENTBOX_GRAPH_DIR: process.env.AGENTBOX_GRAPH_DIR || join(STATE, "graphs", createHash("sha256").update(work).digest("hex").slice(0, 16)) };
   let broker = null;
+  let trace = null;
+  if (recording !== "off") {
+    try {
+      const runId = randomUUID(), root = join(STATE, "traces");
+      trace = createTrace({ root, runId, source: "launcher", mode: recording });
+      Object.assign(env, { AGENTBOX_TRACE: recording, AGENTBOX_TRACE_ROOT: root, AGENTBOX_TRACE_RUN_ID: runId });
+      trace.record("launcher_start", { model, thinking, version: VERSION, mode: recording, parent_run_id: env.AGENTBOX_TRACE_PARENT,
+        build_phase: env.AGENTBOX_TRACE_PHASE, build_todo: env.AGENTBOX_TRACE_TODO, assignment_id: env.AGENTBOX_TRACE_ASSIGNMENT,
+        sandbox: a.noSandbox ? "off" : a.net || user.net ? "net" : "workspace", extensions: exts.map(e => e.part) },
+        { cwd: work, model_source: from, thinking_source: t.why }, true);
+      console.error("agentbox: private " + recording + " trace " + trace.runId + " (agentbox trace summary " + trace.runId + ")");
+    } catch (e) {
+      console.error("agentbox: trace unavailable: " + e.message);
+      env.AGENTBOX_TRACE = "off";
+    }
+  } else env.AGENTBOX_TRACE = "off";
   if (gh) {   // the GitHub broker, outside the sandbox, for this session's lifetime
     try {
       broker = await serveBroker(createBroker({ owner: gh.owner, merge: gh.merge, folders: [work, ...paths.filter((p) => p.access === "rw").map((p) => p.path)] }), join(tmp, "github.sock"));
@@ -356,7 +379,14 @@ async function run(a) {
   }
   for (const sig of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(sig, () => {});   // pi handles the terminal's signals
   const child = spawn(argv[0], argv.slice(1), { stdio: "inherit", env });
-  child.on("exit", async (code, signal) => { await broker?.close(); process.exit(code ?? (signal ? 1 : 0)); });
+  child.on("error", async (e) => {
+    trace?.record("launcher_error", { code: e.code }, { message: e.message }, true); trace?.close();
+    await broker?.close(); process.exit(1);
+  });
+  child.on("exit", async (code, signal) => {
+    trace?.record("launcher_exit", { code, signal }, undefined, true); trace?.close();
+    await broker?.close(); process.exit(code ?? (signal ? 1 : 0));
+  });
 }
 
 /** An Ollama model's context window, and whether it is a GGUF model left at Ollama's 32k default. */
@@ -514,6 +544,8 @@ async function main(argv) {
       if (r.status !== 0) process.exit(r.status ?? 1);
       return console.log(spawnSync(join(prefix, "bin/agentbox"), ["--version"], { encoding: "utf8" }).stdout.trim());
     }
+    case "trace":
+      return traceCmd(a.rest, join(STATE, "traces"));
     case "report":
       return report(a);
     case "build":
