@@ -6,6 +6,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { createTrace, traceMode } from "../lib/trace.mjs";
 import { traceCmd } from "../lib/trace-cli.mjs";
 import { evolutionCmd } from "../lib/evolution-cli.mjs";
+import { backendFor, projectState, runAppleContainer, ensureContainer } from "../lib/apple-container.mjs";
 import { existsSync, mkdirSync, readFileSync, writeFileSync, realpathSync, openSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -72,7 +73,8 @@ Options:
   -m, --model NAME          provider/id, or any part of one name: -m nvfp4, -m iq3, -m flash
   -t, --thinking LEVEL      off, minimal, low, medium, high, xhigh (default: high for a model that thinks;
                             deepseek/flash: off, high or max)
-  --sandbox MODE            workspace (default: writes only here, network only to the model), net, or off
+  --backend BACKEND         apple-container (default; starts on demand) or native
+  --sandbox MODE            workspace (default: model only), net (online), or off (native only)
   --allow-home              allow running in your home folder itself
   --allow PATH              also read and write PATH (repeatable); --allow-read PATH: read only (repeatable); also
                             config "paths": [{"path": "...", "access": "rw"|"ro"}] and env AGENTBOX_PATHS (the same JSON)
@@ -171,6 +173,7 @@ function parse(argv) {
     const x = argv[i];
     if (x === "-m" || x === "--model") a.model = argv[++i];
     else if (x === "-t" || x === "--thinking") a.thinking = argv[++i];
+    else if (x === "--backend") a.backend = argv[++i];
     else if (x === "--net") a.net = true;
     else if (x === "--sandbox") {   // named after what it allows, as Codex's --sandbox (2026-12-04)
       const v = argv[++i];
@@ -301,14 +304,17 @@ async function run(a) {
   if (process.platform !== "darwin") die("agentbox needs macOS (sandbox-exec)");
   if (!which("pi")) die("pi is not installed (the pi coding agent, 1.1 or later)");
   const user = config();
+  const backend = backendFor({asked:a.backend,configured:user.backend,noSandbox:a.noSandbox});
   const work = realpathSync(process.cwd());
+  if (backend === "apple-container" && a.allowHome) die("VM backend never grants the whole home directory");
+  if (backend === "apple-container" && (a.github || a.githubOwner)) die("GitHub host broker needs --backend native; no credentials are mounted in a VM");
   if (!a.allowHome && holdsHome(work, HOME)) die(`${work} holds your whole home folder; run agentbox in a project folder (or pass --allow-home)`);
   let paths;
   try { paths = grantedPaths({ allow: a.allow, allowRead: a.allowRead, config: user.paths, env: process.env.AGENTBOX_PATHS, home: HOME, state: STATE, cwd: work }); }
   catch (e) { die(e.message); }
   if (a.noSandbox && paths.length) die("--allow / --allow-read / paths need the sandbox (they are what it opens): drop --sandbox off");
   const cfg = await writePiConfig();
-  const session = a.cont && !a.model ? lastSession(sessionDir(PI_HOME, work)) : null;
+  const session = a.cont && !a.model ? lastSession(backend === "apple-container" ? join(projectState(STATE,work),"sessions") : sessionDir(PI_HOME, work)) : null;
   let model, from;
   if (a.model) { model = resolved(a.model, cfg); from = "--model"; }
   else if (session) { model = session.model; from = "this folder's last session"; }
@@ -320,6 +326,7 @@ async function run(a) {
   const bad = unknownModel(cfg.providers, model);   // pi would quietly run a similar-named model instead
   if (bad) die(bad);
   const provider = model.split("/")[0];
+  if (backend === "apple-container" && provider !== "ollama") die("VM backend supports local Ollama; choose --backend native explicitly for other providers");
   if (provider === "deepseek") {
     await ensureProxy();
     if (deepseekPeak()) console.error("agentbox: DeepSeek peak hours (01-04 and 06-10 UTC, Mon-Fri): prices are doubled now");
@@ -327,6 +334,8 @@ async function run(a) {
   const t = chooseThinking({ asked: a.thinking, session: session?.thinking, configured: user.thinking, reasoning: thinks(cfg.providers, model) });
   const thinking = t.level;
   const exts = extensionsFor(model, user.extensions ?? []);
+  if (backend === "apple-container" && !exts.some(e => e.part === "stay-inside"))
+    exts.push({part:"stay-inside",path:PARTS["stay-inside"],why:"VM workspace containment"});
   if (process.env.PI_EXEC_BUDGET === "1" && !exts.some(e => e.part === "execution-budget"))
     exts.push({ part: "execution-budget", path: PARTS["execution-budget"], why: "supervisor execution allowance" });
   const recording = traceMode(process.env.AGENTBOX_TRACE ?? user.trace ?? "full");
@@ -336,7 +345,7 @@ async function run(a) {
   if (gh) exts.push({ part: "github", path: PARTS.github, why: `push and pull requests on ${gh.owner}'s repositories (merge: ${gh.merge})` });
   // one line on what this run is: the model and why, thinking, the sandbox, the harness parts
   console.error(`agentbox ${VERSION}: ${model} (${from})` + (thinking ? `, thinking ${thinking} (${t.why})` : "") +
-    (a.noSandbox ? ", NO sandbox" : `, sandbox: writes here only, network ${a.net || user.net ? "on" : "to the model only"}`) +
+    (a.noSandbox ? ", NO sandbox" : `, backend: ${backend}, network ${a.net || user.net ? "on" : "model only"}`) +
     (exts.length ? `, harness: ${exts.map((e) => e.part).join(", ")}` : "") +
     (paths.length ? `\n  folders: ${paths.map((p) => `${p.path} (${p.access === "rw" ? "read and write" : "read only"})`).join(", ")}` : "") + (session ? `\n  continuing ${session.file}` : ""));
   const tmp = join(STATE, "tmp", String(process.pid));
@@ -362,6 +371,14 @@ async function run(a) {
       env.AGENTBOX_TRACE = "off";
     }
   } else env.AGENTBOX_TRACE = "off";
+  if (backend === "apple-container") {
+    try {
+      const result = await runAppleContainer({pkg:PKG,version:VERSION,state:STATE,work,paths,cfg,model,thinking,exts,rest:a.rest,hostEnv:env,user,net:Boolean(a.net||user.net),trace});
+      trace?.record("launcher_exit",result,undefined,true);trace?.close();process.exit(result.code??1);
+    } catch (e) {
+      trace?.record("launcher_error",{}, {message:e.message},true);trace?.close();die(e.message);
+    }
+  }
   if (gh) {   // the GitHub broker, outside the sandbox, for this session's lifetime
     try {
       broker = await serveBroker(createBroker({ owner: gh.owner, merge: gh.merge, folders: [work, ...paths.filter((p) => p.access === "rw").map((p) => p.path)], trace }), join(tmp, "github.sock"));
@@ -513,7 +530,7 @@ async function main(argv) {
       return;
     }
     case "doctor": {
-      const checks = [["macOS sandbox-exec", !!which("sandbox-exec")], ["pi", !!which("pi")], ["node " + process.version, true],
+      const checks = [["Apple Container (default backend)", !!which("container")], ["macOS sandbox-exec (native backend)", !!which("sandbox-exec")], ["pi", !!which("pi")], ["node " + process.version, true],
         ["Ollama answering", (await ollamaModels(OLLAMA)).length > 0], [`DeepSeek key (${KEY_FILE})`, existsSync(KEY_FILE)],
         ["DeepSeek proxy running", await listening(DEEPSEEK_PORT)]];
       for (const [n, ok] of checks) console.log(`${ok ? "ok " : "-- "} ${n}`);
