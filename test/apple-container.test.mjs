@@ -98,3 +98,26 @@ test("paths with spaces and Unicode are mounted as one argument each",()=>{
   assert.ok(args.includes("type=bind,source=/Users/me/Docs ünï,target=/grants/1,readonly"));
   assert.throws(()=>containerArgs({...input,paths:[{path:"/Users/me/a,b",access:"ro"}]}));
 });
+// 2026-12-09, a real Apple Container VM: the ".end" marker is visible before the response's last bytes (160-370 ms).
+// The guest ended the stream at the marker, so every response was cut and pi reported "terminated".
+import {streamResponse} from "../lib/relay-stream.mjs";
+function lateFs(body,{hiddenReads=5,endOk=true,endBytes}={}){
+  let reads=0;
+  return {openSync:()=>3,closeSync:()=>{},existsSync:p=>p.endsWith(".end"),
+    readFileSync:()=>JSON.stringify({ok:endOk,bytes:endBytes??body.length}),
+    readSync:(fd,buf,off,len,pos)=>{
+      const visible=reads++<hiddenReads?Math.min(body.length,10):body.length;   // the tail shows up late
+      const n=Math.max(0,Math.min(len,visible-pos));body.copy(buf,off,pos,pos+n);return n;}};
+}
+test("relay: bytes that arrive after the end marker are still streamed",async()=>{
+  const body=Buffer.from("data: {\"choices\":[{\"delta\":{\"tool_calls\":[]}}]}\n\ndata: [DONE]\n\n");
+  const out=[];
+  const n=await streamResponse({stem:"/x/r",write:b=>out.push(b),deadline:Date.now()+5000,fs:lateFs(body),wait:async()=>{}});
+  assert.equal(n,body.length);assert.equal(Buffer.concat(out).toString(),body.toString());
+});
+test("relay: bytes that never arrive, a failed inference or extra bytes still fail",async()=>{
+  const body=Buffer.from("x".repeat(40));
+  await assert.rejects(streamResponse({stem:"/x/r",write:()=>{},deadline:Date.now()+5000,lateMs:0,fs:lateFs(body,{hiddenReads:1e9}),wait:async()=>{}}),/never arrived/);
+  await assert.rejects(streamResponse({stem:"/x/r",write:()=>{},deadline:Date.now()+5000,fs:lateFs(body,{endOk:false}),wait:async()=>{}}),/incomplete/);
+  await assert.rejects(streamResponse({stem:"/x/r",write:()=>{},deadline:Date.now()+5000,fs:lateFs(body,{endBytes:20,hiddenReads:0}),wait:async()=>{}}),/more bytes/);
+});
