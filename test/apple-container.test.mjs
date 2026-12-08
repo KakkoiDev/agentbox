@@ -61,3 +61,10 @@ test("grants are searchable in the guest without exposing host environment",()=>
   assert.equal(env.PI_CODING_AGENT_DIR,"/tmp/agent-pi");
   assert.equal(env.GH_TOKEN,undefined);
 });
+
+test("relay refuses external image fetches",()=>{
+  const body={model:"test",messages:[{role:"user",content:[{type:"image_url",image_url:{url:"http://127.0.0.1:9000/private"}}]}]};
+  assert.throws(()=>validatedChat(body,"test"),/inline images/);
+  body.messages[0].content[0].image_url.url="data:image/png;base64,AA==";
+  assert.equal(validatedChat(body,"test").model,"test");
+});
