@@ -36,6 +36,7 @@ const BUDGET = join(STATE, "deepseek-budget.json");
 const PARTS = {
   "command-timeout": join(PKG, "extensions/command-timeout/index.ts"),
   "keep-going": join(PKG, "extensions/pi-core/keep-going/index.ts"),
+  "stay-inside": join(PKG, "extensions/pi-core/stay-inside/index.ts"),
   "local-model-guard": join(PKG, "extensions/pi-core/local-model-guard/index.ts"),
   "coding-boost": join(PKG, "extensions/pi-core/coding-boost/index.ts"),
   "verify": join(PKG, "extensions/pi-core/verify/index.ts"),
@@ -279,6 +280,10 @@ function extensionsFor(model, extra = []) {
   if (missing.length) die(`ai-core asks for parts this agentbox does not have: ${missing.map((p) => p.part).join(", ")} (update agentbox)`);
   const always = process.env.AGENTBOX_KITS === "0" || extra.includes("kits") ? [] :
     [{ part: "kits", path: PARTS.kits, why: "reuse first (kits, then libraries online) and the project's rules: new, house stack or legacy" }];
+  // 2026-12-08: stay-inside (searches outside the project refused) for unattended runs that ask for it (agentbench sets
+  // AGENTBOX_STAY_INSIDE=1): Flint 1.1 spent most of some tasks searching / for hidden tests despite a rule against it
+  if (process.env.AGENTBOX_STAY_INSIDE === "1" && !extra.includes("stay-inside"))
+    always.push({ part: "stay-inside", path: PARTS["stay-inside"], why: "unattended run: searches stay in the project (AGENTBOX_STAY_INSIDE=1)" });
   return [...parts.map((p) => ({ part: p.part, path: PARTS[p.part], why: p.why })), ...always,
     ...extra.map((e) => ({ part: PARTS[e] ? e : "config", path: PARTS[e] ?? resolve(e.replace(/^~/, HOME)), why: "added in your config" }))];
 }
