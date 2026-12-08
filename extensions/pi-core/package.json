@@ -27,6 +27,7 @@
     "local-model-guard",
     "keep-going",
     "stay-inside",
+    "check-sums",
     "coding-boost",
     "verify",
     "async-rewake/bin",
