@@ -2,7 +2,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { randomUUID, createHash } from "node:crypto";
 import { performance } from "node:perf_hooks";
-import { createTrace, traceMode, TRACE_KEY } from "../../../lib/trace.mjs";
+import { createTrace, traceMode, TRACE_KEY, sanitize } from "../../../lib/trace.mjs";
 
 const modelMeta = ctx => ({ provider: ctx?.model?.provider, model: ctx?.model?.id, api: ctx?.model?.api, thinking: ctx?.thinkingLevel });
 const chars = value => typeof value === "string" ? value.length : 0;
@@ -11,7 +11,7 @@ const usage = msg => {
   return { input_tokens: u.input, output_tokens: u.output, cache_read_tokens: u.cacheRead, cache_write_tokens: u.cacheWrite,
     total_tokens: u.totalTokens, reasoning_tokens: u.reasoningTokens ?? u.outputTokenDetails?.reasoning, cost: u.cost?.total };
 };
-const hash = value => createHash("sha256").update(JSON.stringify(value ?? {})).digest("hex");
+const hash = value => createHash("sha256").update(JSON.stringify(sanitize(value ?? {}))).digest("hex");
 
 export function installTrace(pi, { env = process.env, now = () => performance.now(), warn = console.error } = {}) {
   if (globalThis[TRACE_KEY]) return globalThis[TRACE_KEY];
@@ -85,6 +85,8 @@ export function installTrace(pi, { env = process.env, now = () => performance.no
     const m = e.message ?? {};
     write("message_end", ctx, { role: m.role, ...usage(m), stop_reason: m.stopReason,
       reasoning_chars_streamed: reasoningChars, text_chars_streamed: textChars,
+      reasoning_chars_complete: m.role === "assistant" && Array.isArray(m.content)
+        ? m.content.filter(p => p?.type === "thinking").reduce((n,p) => n + chars(p.thinking), 0) : undefined,
       generation_ms: m.role === "assistant" && requests.has(request) ? Math.round(now() - requests.get(request)) : undefined }, m, true);
     if (m.role === "assistant") requests.delete(request);
   });

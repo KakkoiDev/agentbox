@@ -127,6 +127,7 @@ export function rulesFor(model, opts = options()) {
 const modelId = ctx => ctx?.model?.id ?? ctx?.model?.name ?? "";
 
 import { budgetStopped } from "../execution-budget/budget.mjs";
+import { traceDecision } from "../../../lib/trace.mjs";
 
 export function installKeepGoing(pi, base = options(), { now = () => Date.now() } = {}) {
   let opts = base;
@@ -159,6 +160,7 @@ export function installKeepGoing(pi, base = options(), { now = () => Date.now() 
     } else if (/^(toolcall|text)_/.test(s.type || "")) acting = true;
     if (acting || !opts.turnMs || nudges >= opts.maxNudges || now() - turnStart < opts.turnMs) return;
     cut = true;
+    traceDecision("keep-going", "turn_cut", { elapsed_ms: now() - turnStart, nudges });
     try { ctx?.abort?.(); } catch {}
   });
   pi.on("agent_settled", event => {
@@ -173,6 +175,7 @@ export function installKeepGoing(pi, base = options(), { now = () => Date.now() 
       } catch {}
     }
     const content = lengthNote(streamed, opts.carry, TIME_NUDGE); streamed = ""; lastThinking = "";
+    traceDecision("keep-going", "resume", { nudges, content });
     pi.sendUserMessage?.(content);
   });
   pi.on("message_end", event => {
@@ -187,12 +190,14 @@ export function installKeepGoing(pi, base = options(), { now = () => Date.now() 
     if (event?.toolName === "bash" && !event.isError && BASH_WRITE.test(String(event?.input?.command ?? ""))) wrote = true;
     if (wrote || !opts.draftAfter || drafts >= 2 || calls < opts.draftAfter * (drafts + 1)) return undefined;
     drafts++;
+    traceDecision("keep-going", "draft_nudge", { calls, drafts });
     return { content: [...(event.content || []), { type: "text", text: `\n${draftNote(calls)}` }] };
   });
   pi.on("agent_before_settle", event => {
     if (budgetStopped() || event?.continue || event?.outcome !== "completed" || lastStop !== "length" || nudges >= opts.maxNudges) return undefined;
     nudges++; lastStop = null;
     const content = lengthNote(lastThinking, opts.carry); lastThinking = "";
+    traceDecision("keep-going", "length_nudge", { nudges, content });
     return { entries: [...(event.entries || []), { type: "custom_message", customType: "keep-going", content, display: true }], continue: true };
   });
 }

@@ -362,7 +362,7 @@ async function run(a) {
   } else env.AGENTBOX_TRACE = "off";
   if (gh) {   // the GitHub broker, outside the sandbox, for this session's lifetime
     try {
-      broker = await serveBroker(createBroker({ owner: gh.owner, merge: gh.merge, folders: [work, ...paths.filter((p) => p.access === "rw").map((p) => p.path)] }), join(tmp, "github.sock"));
+      broker = await serveBroker(createBroker({ owner: gh.owner, merge: gh.merge, folders: [work, ...paths.filter((p) => p.access === "rw").map((p) => p.path)], trace }), join(tmp, "github.sock"));
     } catch (e) { die(e.message); }
     env.AGENTBOX_GITHUB_SOCKET = broker.socket;
   }

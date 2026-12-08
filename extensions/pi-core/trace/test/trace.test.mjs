@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createTrace, sanitize, TRACE_KEY } from "../../../../lib/trace.mjs";
 import { installTrace } from "../trace.mjs";
-import { summarizeRun } from "../../../../lib/trace-cli.mjs";
+import { summarizeRun, compareModels } from "../../../../lib/trace-cli.mjs";
 
 function temp(t) {
   const root = mkdtempSync(join(tmpdir(), "agentbox-trace-"));
@@ -75,4 +75,19 @@ test("Pi event chronology, thoughts, tools, usage, and summary", async t => {
   assert.equal(summary.reasoning_tokens, 2);
   assert.equal(summary.tool_calls, 1);
   assert.equal(summary.complete, true);
+});
+
+test("model comparisons do not treat missing usage as zero or claim quality", async t => {
+  const root = temp(t);
+  const trace = createTrace({ root, mode: "metadata" });
+  trace.record("message_end", { model: "test", role: "assistant", reasoning_chars_complete: 30 }, undefined, true);
+  trace.close();
+  const summary = await summarizeRun(trace.dir);
+  assert.equal(summary.output_tokens, null);
+  assert.equal(summary.reasoning_chars, 30);
+  assert.equal(summary.complete, false);
+  const [group] = compareModels([summary]);
+  assert.equal(group.metrics.output_tokens.n, 0);
+  assert.equal(group.metrics.output_tokens.p50, null);
+  assert.equal(group.runs, 1);
 });
