@@ -68,3 +68,33 @@ test("relay refuses external image fetches",()=>{
   body.messages[0].content[0].image_url.url="data:image/png;base64,AA==";
   assert.equal(validatedChat(body,"test").model,"test");
 });
+// 2026-12-09: Minimaton grants its Projects folder (rw) and works in a new project inside it, and grants folders that
+// can overlap; native handles both, the VM refused them ("grant contains workspace", "overlapping folder grants").
+test("a writable grant may contain the workspace: one mount, the workspace is its subfolder",()=>{
+  const map=mountPlan("/Users/me/Projects/app",[{path:"/Users/me/Projects",access:"rw"}]);
+  assert.equal(map[0].guest,"/grants/1/app");
+  assert.equal(translatePath("/Users/me/Projects/app/src",map),"/grants/1/app/src");
+  assert.equal(translatePath("/Users/me/Projects/other",map),"/grants/1/other");
+  const args=containerArgs({...input,work:"/Users/me/Projects/app",paths:[{path:"/Users/me/Projects",access:"rw"}]});
+  assert.equal(args[args.indexOf("--workdir")+1],"/grants/1/app");
+  assert.equal(args.filter(a=>a.startsWith("type=bind,source=/Users/me/Projects")).length,1);
+  assert.ok(args.includes("type=bind,source=/Users/me/Projects,target=/grants/1"));
+});
+test("nested grants: a grant inside a writable grant is covered by it; writes under a read-only grant are refused",()=>{
+  const map=mountPlan("/Users/me/project",[{path:"/Users/me/Code/lib",access:"ro"},{path:"/Users/me/Code",access:"rw"},{path:"/Users/me/Code/x",access:"rw"}]);
+  assert.deepEqual(map.filter(m=>m.mount!==false).map(m=>m.host),["/Users/me/project","/Users/me/Code"]);
+  assert.equal(translatePath("/Users/me/Code/lib/a",map),"/grants/2/lib/a");
+  assert.throws(()=>mountPlan("/Users/me/project",[{path:"/Users/me/ref",access:"ro"},{path:"/Users/me/ref/out",access:"rw"}]));
+  assert.throws(()=>mountPlan("/Users/me/ref/app",[{path:"/Users/me/ref",access:"ro"}]));
+});
+test("never a whole home folder or the root, however it is granted",()=>{
+  for(const p of ["/","/Users","/Users/me","/home/me","/var/root"])
+    assert.throws(()=>mountPlan("/Volumes/w/project",[{path:p,access:"ro"}]),p);
+  assert.throws(()=>mountPlan("/Users/me",[]));
+});
+test("paths with spaces and Unicode are mounted as one argument each",()=>{
+  const args=containerArgs({...input,work:"/Users/me/My Projects/日本語 app",paths:[{path:"/Users/me/Docs ünï",access:"ro"}]});
+  assert.ok(args.includes("type=bind,source=/Users/me/My Projects/日本語 app,target=/workspace"));
+  assert.ok(args.includes("type=bind,source=/Users/me/Docs ünï,target=/grants/1,readonly"));
+  assert.throws(()=>containerArgs({...input,paths:[{path:"/Users/me/a,b",access:"ro"}]}));
+});
