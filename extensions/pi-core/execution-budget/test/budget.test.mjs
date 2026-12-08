@@ -59,6 +59,14 @@ test("reasoning abort is terminal; usage is counted when reported", () => {
   g.emit("message_end", { message: { role: "assistant", content: [], usage: { output: 10, reasoningTokens: 6 } } });
   assert.equal(g.stats.outputTokens, 10); assert.equal(g.stats.reasoningTokens, 6);
 });
+test("reported total token budget constrains the next generation", () => {
+  const g = setup({ totalTokens: 100 });
+  g.emit("message_end", { message: { role: "assistant", content: [], usage: { output: 90 } } });
+  assert.equal(g.emit("before_provider_request", { payload: {} }).max_tokens, 10);
+  g.emit("message_end", { message: { role: "assistant", content: [], usage: { output: 10 } } });
+  g.emit("before_provider_request", { payload: {} });
+  assert.equal(g.ctx.aborted, true);
+});
 test("shell read recognition rejects mutations", () => {
   assert.equal(readOnly("bash", { command: "rg x ." }), true);
   assert.equal(readOnly("bash", { command: "find . -delete" }), false);

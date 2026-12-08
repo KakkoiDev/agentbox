@@ -17,6 +17,8 @@ export function options(env = process.env) {
     deadline, tools,
     chars: integer(env.PI_EXEC_MAX_REASONING_CHARS, 12000),
     maxTokens: integer(env.PI_EXEC_MAX_OUTPUT_TOKENS, 4096),
+    totalTokens: integer(env.PI_EXEC_MAX_TOTAL_OUTPUT_TOKENS, 32768),
+    telemetry: env.PI_EXEC_TELEMETRY === "1",
     finalizeMs: integer(env.PI_EXEC_FINALIZE_SECONDS, 15) * 1000,
   };
 }
@@ -32,7 +34,11 @@ function stable(value) {
   return value;
 }
 const digest = value => createHash("sha256").update(JSON.stringify(stable(value))).digest("hex");
-const callKey = (name, input) => digest([name, input ?? {}]);
+const callKey = (name, input) => {
+  const args = { ...(input ?? {}) };
+  if (name === "bash") delete args.timeout; // the harness can shorten it
+  return digest([name, args]);
+};
 
 export function readOnly(name, input = {}) {
   if (["read", "ls", "find", "grep"].includes(name)) return true;
@@ -57,6 +63,8 @@ export function installExecutionBudget(pi, opts = options(), { now = Date.now } 
   const finishing = () => remaining() <= reserve;
   const record = (event, data = {}) => {
     try { pi.appendEntry?.("execution-budget", { event, ...data }); } catch {}
+    if (opts.telemetry && (event === "stop" || event === "summary"))
+      console.error("MINI_EXECUTION_BUDGET " + JSON.stringify({ event, ...data }));
   };
   const stop = (ctx, reason) => {
     if (!state.terminal) {
@@ -133,17 +141,22 @@ export function installExecutionBudget(pi, opts = options(), { now = Date.now } 
       stop(ctx, terminalReason || "execution deadline exhausted");
       return undefined;
     }
+    const left = opts.totalTokens > 0 ? opts.totalTokens - stats.outputTokens : Infinity;
+    if (left <= 0) {
+      stop(ctx, "reported output token allowance exhausted");
+      return undefined;
+    }
     stats.providerRequests++;
     const model = ctx?.model;
     if (model?.provider !== "ollama" || model?.api !== "openai-completions"
         || !event.payload || typeof event.payload !== "object" || Array.isArray(event.payload)) return undefined;
     const payload = { ...event.payload };
-    const cap = Math.max(128, Math.min(opts.maxTokens || 4096, finishing() ? 768 : remaining() <= duration * .25 ? 2048 : 8192));
+    const cap = Math.max(1, Math.min(left, opts.maxTokens || 4096, finishing() ? 768 : remaining() <= duration * .25 ? 2048 : 8192));
     const key = Object.hasOwn(payload, "max_completion_tokens") ? "max_completion_tokens" : "max_tokens";
     payload[key] = Math.min(Number(payload[key]) > 0 ? Number(payload[key]) : cap, cap);
     if (remaining() <= duration * .25 && ["medium", "high", "xhigh"].includes(payload.reasoning_effort))
       payload.reasoning_effort = "low";
-    if (finishing() && /^(gemma4|gemma-4)(?:[:.-]|$)/i.test(model.id ?? ""))
+    if ((finishing() || ctx?.thinkingLevel === "off") && /^(gemma4|gemma-4)(?:[:.-]|$)/i.test(model.id ?? ""))
       payload.reasoning_effort = "none";
     return payload;
   });

@@ -139,3 +139,5 @@ MIT
 ### Supervised execution budgets
 
 For unattended runs, set `PI_EXEC_BUDGET=1`, `AGENTBOX_DEADLINE` (absolute Unix seconds), `PI_EXEC_MAX_TOOLS`, `PI_EXEC_MAX_REASONING_CHARS`, `PI_EXEC_MAX_OUTPUT_TOKENS`, and optionally `PI_EXEC_FINALIZE_SECONDS` (default 15). AgentBox loads the execution-budget extension automatically when enabled. It vetoes tools before execution, blocks repeated identical failures/unchanged reads, shortens bash timeouts, reserves final response time and bounds recognized local OpenAI-compatible Ollama payloads. Unsupervised sessions retain existing benchmark-tuned behavior. Tool counters cover one Pi process; supervisors must pass remaining allowances across processes. Usage fields are counted only when provided. This is not a sandbox or a guarantee of exactly-once external operations.
+
+The optional `PI_EXEC_MAX_TOTAL_OUTPUT_TOKENS` limits cumulative reported output tokens; adapters that do not report usage remain bounded by the deadline and reasoning-character guard. `PI_EXEC_TELEMETRY=1` writes count-only stop/summary records to stderr for supervisors, without tool arguments or output text.
