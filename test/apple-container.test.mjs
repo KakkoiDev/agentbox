@@ -54,3 +54,10 @@ test("relay only reaches fixed loopback chat endpoint and refuses symlinks",asyn
     assert.equal(JSON.parse(readFileSync(join(responses,bad+".head"))).status,502);
   }finally{await relay.close();}
 });
+
+test("grants are searchable in the guest without exposing host environment",()=>{
+  const env=isolatedEnv({PI_STAY_INSIDE_ROOTS:"/host-secret",GH_TOKEN:"hidden"},{PI_STAY_INSIDE_ROOTS:"/grants/1"});
+  assert.equal(env.PI_STAY_INSIDE_ROOTS,"/grants/1");
+  assert.equal(env.PI_CODING_AGENT_DIR,"/tmp/agent-pi");
+  assert.equal(env.GH_TOKEN,undefined);
+});

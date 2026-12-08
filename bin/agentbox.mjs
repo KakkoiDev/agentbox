@@ -15,7 +15,7 @@ import { connect } from "node:net";
 import { createDeepSeekProxy, deepseekPeak, deepseekSpent, deepseekCap, DEEPSEEK_PORT } from "@kakkoidev/ai-core/deepseek";
 import { holdsHome } from "@kakkoidev/ai-core/sandbox";
 import { sessionProfile } from "../lib/sandbox.mjs";
-import { grantedPaths } from "../lib/paths.mjs";
+import { grantedPaths, refusal } from "../lib/paths.mjs";
 import { createBroker, serveBroker } from "../lib/github-broker.mjs";
 import { ollamaModels, ollamaContext, ollamaModelInfo, piProviders, unknownModel, resolveModel } from "@kakkoidev/ai-core/providers";
 import { sessionDir, lastSession, thinks, chooseThinking, describe } from "../lib/cli.mjs";
@@ -306,7 +306,7 @@ async function run(a) {
   const user = config();
   const backend = backendFor({asked:a.backend,configured:user.backend,noSandbox:a.noSandbox});
   const work = realpathSync(process.cwd());
-  if (backend === "apple-container" && a.allowHome) die("VM backend never grants the whole home directory");
+  if (backend === "apple-container" && (a.allowHome || refusal(work,{home:HOME,state:STATE}))) die("VM workspace must be a separate project folder, not home, credentials or AgentBox state");
   if (backend === "apple-container" && (a.github || a.githubOwner)) die("GitHub host broker needs --backend native; no credentials are mounted in a VM");
   if (!a.allowHome && holdsHome(work, HOME)) die(`${work} holds your whole home folder; run agentbox in a project folder (or pass --allow-home)`);
   let paths;
@@ -363,7 +363,7 @@ async function run(a) {
       Object.assign(env, { AGENTBOX_TRACE: recording, AGENTBOX_TRACE_ROOT: root, AGENTBOX_TRACE_RUN_ID: runId });
       trace.record("launcher_start", { model, thinking, version: VERSION, mode: recording, parent_run_id: env.AGENTBOX_TRACE_PARENT,
         build_phase: env.AGENTBOX_TRACE_PHASE, build_todo: env.AGENTBOX_TRACE_TODO, assignment_id: env.AGENTBOX_TRACE_ASSIGNMENT,
-        sandbox: a.noSandbox ? "off" : a.net || user.net ? "net" : "workspace", extensions: exts.map(e => e.part) },
+        backend, sandbox: a.noSandbox ? "off" : a.net || user.net ? "net" : "workspace", extensions: exts.map(e => e.part) },
         { cwd: work, model_source: from, thinking_source: t.why }, true);
       console.error("agentbox: private " + recording + " trace " + trace.runId + " (agentbox trace summary " + trace.runId + ")");
     } catch (e) {
