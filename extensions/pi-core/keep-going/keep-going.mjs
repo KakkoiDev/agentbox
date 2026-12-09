@@ -109,7 +109,8 @@ export function compactPrompt(model, prompt, cwd = process.cwd()) {
 }
 
 // The same models, on any turn: a reply that is a tool call or a plan written as JSON, or empty, is not an answer. pi
-// would end the task on it; it gets a note instead (counted with the other notes, maxNudges).
+// would end the task on it; the turn is asked again instead (a note in the session, counted with the other notes,
+// maxNudges), and the reply and the note are left out of the model's later requests (see the context handler).
 export const TEXT_CALL_NUDGE = "Your last reply was a tool call or a plan written as text, so nothing ran and nothing changed. " +
   "Do not write JSON or a plan. Make the next step now as a real tool call (read, bash, edit or write).";
 const PI_TOOLS = new Set(["read", "bash", "edit", "write", "grep", "find", "ls"]);
@@ -134,7 +135,9 @@ export function options(env = process.env) {
     maxNudges: Number.isFinite(n) && n >= 0 ? n : 3,
     carry: Number.isFinite(Number(env.PI_KEEP_GOING_CARRY)) && env.PI_KEEP_GOING_CARRY !== undefined && env.PI_KEEP_GOING_CARRY !== "" ? Number(env.PI_KEEP_GOING_CARRY) : CARRY,
     rules: (env.PI_KEEP_GOING_RULES ?? "auto").trim(),   // auto (by model) | off | a comma list of rule names
-    compact: (env.PI_KEEP_GOING_COMPACT ?? "auto").trim() !== "off",   // the compact prompt for models whose profile asks for it
+    compact: (env.PI_KEEP_GOING_COMPACT ?? "auto").trim() !== "off",
+    // turns asked again after a call written as text, per task (each is one more request; the reply is hidden)
+    textRetries: Number.isFinite(Number(env.PI_KEEP_GOING_TEXT_RETRIES)) && env.PI_KEEP_GOING_TEXT_RETRIES ? Number(env.PI_KEEP_GOING_TEXT_RETRIES) : 8,   // the compact prompt for models whose profile asks for it
     draftSet: !!env.PI_KEEP_GOING_DRAFT_AFTER,
     turnSet: env.PI_KEEP_GOING_TURN_SECONDS !== undefined && env.PI_KEEP_GOING_TURN_SECONDS !== "",
     draftAfter: Number.isFinite(Number(env.PI_KEEP_GOING_DRAFT_AFTER)) && env.PI_KEEP_GOING_DRAFT_AFTER ? Number(env.PI_KEEP_GOING_DRAFT_AFTER) : DRAFT_AFTER,   // 0 = off
@@ -171,7 +174,7 @@ import { traceDecision } from "../../../lib/trace.mjs";
 
 export function installKeepGoing(pi, base = options(), { now = () => Date.now() } = {}) {
   let opts = base;
-  let lastText = "", lastCalled = false, profile = null;
+  let lastText = "", lastCalled = false, profile = null, retries = 0;
   let lastStop = null, lastThinking = "", nudges = 0, calls = 0, wrote = false, drafts = 0;
   let turnStart = null, acting = false, streamed = "", cut = false, resending = false, savedLevel = null;
   const restoreLevel = () => {
@@ -182,7 +185,7 @@ export function installKeepGoing(pi, base = options(), { now = () => Date.now() 
   pi.on("agent_start", () => { lastStop = null; });
   pi.on("before_agent_start", (event, ctx) => {
     if (resending) resending = false;   // keep-going's own follow-up: the same task, same counts
-    else { nudges = 0; calls = 0; wrote = false; drafts = 0; restoreLevel(); }
+    else { nudges = 0; calls = 0; wrote = false; drafts = 0; retries = 0; restoreLevel(); }
     opts = tuned(modelId(ctx), base);
     profile = PROFILES.find(p => p.match(modelId(ctx)));
     const rules = rulesFor(modelId(ctx), opts);
@@ -242,16 +245,28 @@ export function installKeepGoing(pi, base = options(), { now = () => Date.now() 
     traceDecision("keep-going", "draft_nudge", { calls, drafts });
     return { content: [...(event.content || []), { type: "text", text: `\n${draftNote(calls)}` }] };
   });
+  // 2026-12-09: the note alone rescued 0 of 12 (LFM copies its own JSON once it is in the conversation). Those replies and
+  // their notes are left out of every later request, so the turn is asked again as if it had not happened.
+  const textOf = m => (Array.isArray(m?.content) ? m.content : []).filter(c => c?.type === "text").map(c => c.text || "").join("\n");
+  const hidden = m => (m?.role === "assistant" && !(m.content || []).some(c => c?.type === "toolCall") &&
+      textCall(textOf(m), !!profile?.emptyIsCall)) ||
+    (m?.role === "custom" && m.customType === "keep-going" && m.content === TEXT_CALL_NUDGE);
+  pi.on("context", event => {
+    const msgs = event?.messages;
+    if (!Array.isArray(msgs) || !msgs.some(hidden)) return undefined;
+    return { messages: msgs.filter(m => !hidden(m)) };
+  });
   pi.on("agent_before_settle", event => {
-    if (budgetStopped() || event?.continue || event?.outcome !== "completed" || nudges >= opts.maxNudges) return undefined;
+    if (budgetStopped() || event?.continue || event?.outcome !== "completed") return undefined;
     // an empty reply only for the models that end tasks with one by mistake (LFM: 4 of 103 turns in #84); for others it
     // can be the normal end after their last tool call
     if (lastStop === "stop" && !lastCalled && textCall(lastText, !!profile?.emptyIsCall)) {
-      nudges++; lastStop = null;
-      traceDecision("keep-going", "text_call_nudge", { nudges, text: lastText.slice(0, 200) });
+      if (retries >= opts.textRetries) return undefined;
+      retries++; lastStop = null;
+      traceDecision("keep-going", "text_call_retry", { retries, text: lastText.slice(0, 200) });
       return { entries: [...(event.entries || []), { type: "custom_message", customType: "keep-going", content: TEXT_CALL_NUDGE, display: true }], continue: true };
     }
-    if (lastStop !== "length") return undefined;
+    if (lastStop !== "length" || nudges >= opts.maxNudges) return undefined;
     nudges++; lastStop = null;
     const content = lengthNote(lastThinking, opts.carry); lastThinking = "";
     traceDecision("keep-going", "length_nudge", { nudges, content });

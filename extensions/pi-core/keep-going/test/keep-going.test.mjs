@@ -231,8 +231,8 @@ test("tool calls and plans written as text are recognised; real answers are not"
   }
 });
 
-test("a turn that ends with a call written as text gets a note to make the call, within maxNudges", () => {
-  const pi = fakePi(); installKeepGoing(pi, options({ PI_KEEP_GOING_MAX_NUDGES: "1" }));
+test("a turn that ends with a call written as text is asked again, within PI_KEEP_GOING_TEXT_RETRIES", () => {
+  const pi = fakePi(); installKeepGoing(pi, options({ PI_KEEP_GOING_TEXT_RETRIES: "1" }));
   pi.fire("before_agent_start", { systemPrompt: "base" }, ctx("lfm2.5:8b-a1b"));
   pi.fire("message_end", { message: { role: "assistant", stopReason: "stop", content: [{ type: "text", text: '{"commands": [{"keystrokes": "ls"}]}' }] } });
   const r = settle(pi);
@@ -256,4 +256,30 @@ test("a real final answer still ends the task", () => {
   pi.fire("before_agent_start", { systemPrompt: "base" }, ctx("lfm2.5:8b-a1b"));
   pi.fire("message_end", { message: { role: "assistant", stopReason: "stop", content: [{ type: "text", text: "Done: transfer() added, tests pass." }] } });
   assert.equal(settle(pi), undefined);
+});
+
+// 2026-12-09: a note after the JSON reply rescued 0 of 12 (LFM copies its own JSON once it is in the conversation, with
+// pi's prompt or the compact one). The model now never sees those replies or their notes: the turn is asked again clean.
+test("replies that were calls written as text, and their notes, are hidden from the model's next request", () => {
+  const pi = fakePi(); installKeepGoing(pi, options({}));
+  pi.fire("before_agent_start", { systemPrompt: "base" }, ctx("lfm2.5:8b-a1b"));
+  const task = { role: "user", content: [{ type: "text", text: "fix it" }] };
+  const read = { role: "assistant", content: [{ type: "toolCall", id: "1", name: "read", arguments: { path: "a.py" } }] };
+  const result = { role: "toolResult", toolCallId: "1", content: [{ type: "text", text: "x = 1" }] };
+  const json = { role: "assistant", content: [{ type: "text", text: '{"commands": [{"keystrokes": "ls"}]}' }] };
+  const empty = { role: "assistant", content: [{ type: "thinking", thinking: "hm" }] };
+  const note = { role: "custom", customType: "keep-going", content: TEXT_CALL_NUDGE };
+  const final = { role: "assistant", content: [{ type: "text", text: "Done: tests pass." }] };
+  const r = pi.fire("context", { messages: [task, read, result, json, note, empty, note] });
+  assert.deepEqual(r.messages, [task, read, result]);
+  assert.equal(pi.fire("context", { messages: [task, read, result, final] }), undefined);   // nothing to hide: unchanged
+});
+
+test("other models: an empty reply stays in the context; a JSON call written as text is hidden", () => {
+  const pi = fakePi(); installKeepGoing(pi, options({}));
+  pi.fire("before_agent_start", { systemPrompt: "base" }, ctx("gpt-oss:20b"));
+  const task = { role: "user", content: "x" };
+  const empty = { role: "assistant", content: [] };
+  const json = { role: "assistant", content: [{ type: "text", text: '{"read": {"path": "a"}}' }] };
+  assert.deepEqual(pi.fire("context", { messages: [task, empty, json] }).messages, [task, empty]);
 });
