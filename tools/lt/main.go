@@ -57,7 +57,7 @@ func Run(root string, args []string, stdin io.Reader, out io.Writer) (code int) 
 	switch cmd {
 	case "view":
 		need(1, "PATH [START [END]]")
-		p := inside(root, rest[0])
+		p := inside(root, rest[0], out, false)
 		if st, err := os.Stat(p); err == nil && st.IsDir() {
 			listFiles(root, p, out)
 			return 0
@@ -86,7 +86,7 @@ func Run(root string, args []string, stdin io.Reader, out io.Writer) (code int) 
 		fmt.Fprint(out, more)
 	case "replace":
 		need(3, "PATH START END  (new lines on stdin)")
-		p := inside(root, rest[0])
+		p := inside(root, rest[0], out, false)
 		lines := readLines(root, p)
 		start, end := num(rest[1], "START"), num(rest[2], "END")
 		if start < 1 || end < start || end > len(lines) {
@@ -100,7 +100,7 @@ func Run(root string, args []string, stdin io.Reader, out io.Writer) (code int) 
 		check(out, p)
 	case "insert":
 		need(2, "PATH AFTER  (new lines on stdin)")
-		p := inside(root, rest[0])
+		p := inside(root, rest[0], out, false)
 		lines := readLines(root, p)
 		after := num(rest[1], "AFTER")
 		if after < 0 || after > len(lines) {
@@ -114,7 +114,7 @@ func Run(root string, args []string, stdin io.Reader, out io.Writer) (code int) 
 		check(out, p)
 	case "create":
 		need(1, "PATH  (content on stdin)")
-		p := inside(root, rest[0])
+		p := inside(root, rest[0], out, true)
 		os.MkdirAll(filepath.Dir(p), 0o755)
 		body, _ := io.ReadAll(stdin)
 		if err := os.WriteFile(p, body, 0o644); err != nil {
@@ -126,7 +126,7 @@ func Run(root string, args []string, stdin io.Reader, out io.Writer) (code int) 
 		need(1, "TEXT [PATH]")
 		base := root
 		if len(rest) > 1 {
-			base = inside(root, rest[1])
+			base = inside(root, rest[1], out, false)
 		}
 		n := 0
 		filepath.WalkDir(base, func(p string, d fs.DirEntry, err error) error {
@@ -176,7 +176,52 @@ func Run(root string, args []string, stdin io.Reader, out io.Writer) (code int) 
 }
 
 // inside resolves path against root and refuses anything outside it.
-func inside(root, path string) string {
+func inside(root, path string, out io.Writer, create bool) string {
+	p := resolve(root, path)
+	in := p == root || strings.HasPrefix(p, root+string(os.PathSeparator))
+	if _, err := os.Stat(p); err != nil && (!in || !create) {
+		if q := byEnd(root, path, create); q != "" {
+			fmt.Fprintf(out, "(read %s as %s)\n", path, rel(root, q))
+			return q
+		}
+	}
+	if !in && !create && strings.HasPrefix(root, p+string(os.PathSeparator)) {
+		fmt.Fprintf(out, "(read %s as the task folder %s)\n", path, root)
+		return root
+	}
+	if !in {
+		fail("%s is outside the task folder %s: use a path relative to it", path, root)
+	}
+	return p
+}
+
+// byEnd finds the file a near-miss path means: the longest end of it (its last parts) that names a file in the task
+// folder (for create: whose folder exists there). "" if none.
+func byEnd(root, path string, create bool) string {
+	var parts []string
+	for _, s := range strings.Split(filepath.ToSlash(path), "/") {
+		if s != "" && s != "." && s != ".." {
+			parts = append(parts, s)
+		}
+	}
+	for i := range parts {
+		q := resolve(root, filepath.Join(append([]string{root}, parts[i:]...)...))
+		if q == root || !strings.HasPrefix(q, root+string(os.PathSeparator)) {
+			continue
+		}
+		if create {
+			if st, err := os.Stat(filepath.Dir(q)); err == nil && st.IsDir() {
+				return q
+			}
+		} else if _, err := os.Stat(q); err == nil {
+			return q
+		}
+	}
+	return ""
+}
+
+// resolve makes path absolute (relative to root) and resolves symlinks on the part that exists.
+func resolve(root, path string) string {
 	p := path
 	if !filepath.IsAbs(p) {
 		p = filepath.Join(root, p)
@@ -195,9 +240,6 @@ func inside(root, path string) string {
 		}
 		tail = filepath.Join(filepath.Base(head), tail)
 		head = parent
-	}
-	if p != root && !strings.HasPrefix(p, root+string(os.PathSeparator)) {
-		fail("%s is outside the task folder %s: use a path relative to it", path, root)
 	}
 	return p
 }

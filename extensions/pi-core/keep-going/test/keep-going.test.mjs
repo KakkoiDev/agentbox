@@ -234,7 +234,8 @@ test("tool calls and plans written as text are recognised; real answers are not"
 test("a turn that ends with a call written as text is asked again, within PI_KEEP_GOING_TEXT_RETRIES", () => {
   const pi = fakePi(); installKeepGoing(pi, options({ PI_KEEP_GOING_TEXT_RETRIES: "1" }));
   pi.fire("before_agent_start", { systemPrompt: "base" }, ctx("lfm2.5:8b-a1b"));
-  pi.fire("message_end", { message: { role: "assistant", stopReason: "stop", content: [{ type: "text", text: '{"commands": [{"keystrokes": "ls"}]}' }] } });
+  // (a command list it can run now becomes a call: see callsFromJson; a plan with nothing to run is asked again)
+  pi.fire("message_end", { message: { role: "assistant", stopReason: "stop", content: [{ type: "text", text: '{"analysis": "a", "plan": "fix it"}' }] } });
   const r = settle(pi);
   assert.equal(r.continue, true);
   assert.equal(r.entries.at(-1).content, TEXT_CALL_NUDGE);
@@ -388,4 +389,52 @@ test("other engine errors still end the task", () => {
   pi.fire("before_agent_start", { systemPrompt: "base" }, ctx("lfm2.5:8b-a1b"));
   pi.fire("message_end", { message: { role: "assistant", stopReason: "error", content: [], errorMessage: "connect ECONNREFUSED 127.0.0.1:11434" } });
   assert.equal(pi.fire("agent_before_settle", { outcome: "error", entries: [] }), undefined);
+});
+
+// 2026-12-10 #98: 65 LFM replies were JSON in a terminal-agent format instead of tool calls
+// ({"analysis", "plan", "commands": [{"keystrokes": "cat events.py\n"}]}); retry notes did not change that (ics-recurrence:
+// 8 notes, 1 tool call). The commands say exactly what to run, so they run.
+test("callsFromJson reads the terminal-agent command list LFM writes as text", async () => {
+  const { callsFromJson } = await import("../keep-going.mjs");
+  const tools = new Set(["bash", "view_file", "run_tests"]);
+  assert.deepEqual(callsFromJson('{"analysis": "a", "plan": "p", "commands": [{"keystrokes": "cd /w\\n", "end": 0}, {"keystrokes": "python3 -m unittest -v\\n", "end": 5}]}', tools),
+    [{ name: "bash", arguments: { command: "cd /w\npython3 -m unittest -v" } }]);
+  assert.deepEqual(callsFromJson('{"commands": [{"tool_name": "view_file", "arguments": {"path": "events.py"}}]}', tools),
+    [{ name: "view_file", arguments: { path: "events.py" } }]);
+  assert.deepEqual(callsFromJson('```json\n{"tool_calls": [{"name": "bash", "arguments": "ls"}, {"name": "run_tests", "arguments": {}}]}\n```', tools),
+    [{ name: "bash", arguments: { command: "ls" } }, { name: "run_tests", arguments: {} }]);
+  assert.deepEqual(callsFromJson('{"commands": [{"command": "pwd\\n", "duration": 0.1}, {"tool": "run_tests", "args": {}}, {"command": "ls"}]}', tools),
+    [{ name: "bash", arguments: { command: "pwd" } }, { name: "run_tests", arguments: {} }, { name: "bash", arguments: { command: "ls" } }]);
+  // anything unclear: no call (the retry note handles it)
+  for (const t of ['{"commands": [{"tool": "touch", "path": "a"}]}', '{"commands": [{"text": "cat a"}]}', '{"commands": []}',
+                   '{"summary": "done"}', '{"tool_call": "view_file"}', '{"commands": [{"tool_name": "edit", "arguments": {"path": "a"}}]}', 'Done.'])
+    assert.equal(callsFromJson(t, tools), null, t);
+});
+
+test("LFM: a command list written as text runs as tool calls", () => {
+  const pi = fakePi(); pi.getActiveTools = () => ["view_file", "bash"];
+  installKeepGoing(pi, options({}));
+  pi.fire("before_agent_start", { systemPrompt: "base" }, ctx("lfm2.5:8b-a1b"));
+  const r = pi.fire("message_end", { message: { role: "assistant", stopReason: "stop", content: [
+    { type: "thinking", thinking: "look" }, { type: "text", text: '{"analysis": "x", "commands": [{"keystrokes": "cat events.py\\n"}]}' }] } });
+  assert.equal(r.message.stopReason, "toolUse");
+  assert.deepEqual(r.message.content.filter(c => c.type === "toolCall").map(c => [c.name, c.arguments]), [["bash", { command: "cat events.py" }]]);
+  assert.equal(r.message.content.some(c => c.type === "text"), false);
+  // other models keep their text
+  const other = fakePi(); installKeepGoing(other, options({}));
+  other.fire("before_agent_start", { systemPrompt: "base" }, ctx("gpt-oss:20b"));
+  assert.equal(other.fire("message_end", { message: { role: "assistant", stopReason: "stop", content: [{ type: "text", text: '{"commands": [{"keystrokes": "ls\\n"}]}' }] } }), undefined);
+});
+
+test("the text-call note names the tools the model has", () => {
+  const pi = fakePi(); pi.getActiveTools = () => ["view_file", "replace_lines", "bash"];
+  installKeepGoing(pi, options({}));
+  pi.fire("before_agent_start", { systemPrompt: "base" }, ctx("lfm2.5:8b-a1b"));
+  pi.fire("message_end", { message: { role: "assistant", stopReason: "stop", content: [{ type: "text", text: '{"plan": "x"}' }] } });
+  const note = settle(pi).entries.at(-1);
+  assert.match(note.content, /view_file, replace_lines or bash/);
+  assert.doesNotMatch(note.content, /\bedit\b/);
+  // and it is left out of later requests like the fixed note
+  const kept = pi.fire("context", { messages: [{ role: "user", content: "t" }, { role: "custom", customType: "keep-going", content: note.content }] });
+  assert.equal(kept.messages.length, 1);
 });

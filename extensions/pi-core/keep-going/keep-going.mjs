@@ -88,7 +88,7 @@ export const PROFILES = [
   { id: "flint", match: model => /^flint(?::|-|$)/i.test(model ?? ""), rules: ["terse", "budget", "ship", "local", "spec"],
     turnSeconds: 300, draftAfter: 6 },
   // 2026-12-09: LFM2.5 (Liquid AI): the compact prompt above in place of pi's preamble
-  { id: "lfm", match: model => /^lfm/i.test(model ?? ""), rules: [], compact: true, emptyIsCall: true, callsInThinking: true },
+  { id: "lfm", match: model => /^lfm/i.test(model ?? ""), rules: [], compact: true, emptyIsCall: true, callsInThinking: true, jsonCommands: true },
 ];
 
 // 2026-12-09 (LFM2.5-8B-A1B, Liquid AI): under pi's coding prompt it wrote its tool calls as JSON text in the agent-terminal
@@ -111,6 +111,10 @@ export function compactPrompt(model, prompt, cwd = process.cwd()) {
 // The same models, on any turn: a reply that is a tool call or a plan written as JSON, or empty, is not an answer. pi
 // would end the task on it; the turn is asked again instead (a note in the session, counted with the other notes,
 // maxNudges), and the reply and the note are left out of the model's later requests (see the context handler).
+const TEXT_CALL_START = "Your last reply was a tool call or a plan written as text, so nothing ran and nothing changed. ";
+// the note names the tools the model has (#98: LFM had view_file, replace_lines...; the note said read, edit)
+export const textCallNudge = tools => !tools?.length ? TEXT_CALL_NUDGE : TEXT_CALL_START +
+  `Do not write JSON or a plan. Make the next step now as a real tool call (${tools.length > 1 ? tools.slice(0, -1).join(", ") + " or " + tools.at(-1) : tools[0]}).`;
 export const TEXT_CALL_NUDGE = "Your last reply was a tool call or a plan written as text, so nothing ran and nothing changed. " +
   "Do not write JSON or a plan. Make the next step now as a real tool call (read, bash, edit or write).";
 // 2026-12-09 #97: the engine (Ollama's llama-server) answers a tool call the model broke with a 500; pi retries the same
@@ -200,6 +204,59 @@ export function callFromThinking(message, tools = PI_TOOLS) {
   return { ...message, content, stopReason: "toolUse" };
 }
 
+// 2026-12-10 #98: LFM's fallback when it does not call a tool is a terminal-agent reply,
+// {"analysis", "plan", "commands": [{"keystrokes": "cat events.py\n"}]} (or "tool_calls"; entries naming a tool with its
+// arguments). The commands say exactly what to run. Shell lines in a row become one bash call (the format means one shell
+// session, so a "cd" carries over); an entry naming a known tool becomes that call. Anything unclear: null.
+export function callsFromJson(text, tools = PI_TOOLS) {
+  let t = String(text ?? "").trim();
+  const fence = t.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/);
+  if (fence) t = fence[1];
+  if (!t.startsWith("{")) return null;
+  let d;
+  try { d = JSON.parse(t); } catch { return null; }
+  if (!d || typeof d !== "object" || Array.isArray(d)) return null;
+  let list = d.commands ?? d.tool_calls ?? d.tool_call;
+  if (list && !Array.isArray(list)) list = [list];
+  if (!Array.isArray(list) || !list.length) return null;
+  const calls = [], shell = [];
+  const flush = () => { if (shell.length) { calls.push({ name: "bash", arguments: { command: shell.join("\n") } }); shell.length = 0; } };
+  const line = v => typeof v === "string" && v.trim() ? v.replace(/\s+$/, "") : null;
+  for (const e of list) {
+    if (!e || typeof e !== "object" || Array.isArray(e)) return null;
+    const name = e.tool_name ?? e.name ?? e.tool;
+    const args = e.arguments ?? e.args;
+    if (name === "bash") {
+      const cmd = line(e.command) ?? line(e.keystrokes) ?? line(args) ?? line(args?.command);
+      if (!cmd) return null;
+      shell.push(cmd);
+    } else if (name !== undefined) {
+      if (typeof name !== "string" || !tools.has(name) || (args !== undefined && (typeof args !== "object" || Array.isArray(args) || !args))) return null;
+      flush(); calls.push({ name, arguments: args ?? {} });
+    } else {
+      const cmd = line(e.keystrokes) ?? line(e.command);
+      if (!cmd) return null;
+      shell.push(cmd);
+    }
+  }
+  flush();
+  if (calls.some(c => !tools.has(c.name))) return null;
+  return calls;
+}
+
+// an assistant reply that is only a JSON command list (no tool call) -> the same reply with those calls in place of the text
+function jsonToCalls(message, tools) {
+  const parts = Array.isArray(message?.content) ? message.content : [];
+  if (message?.role !== "assistant" || parts.some(c => c?.type === "toolCall")) return null;
+  const text = parts.filter(c => c?.type === "text").map(c => c.text || "").join("\n");
+  const calls = callsFromJson(text, tools);
+  if (!calls) return null;
+  const stamp = Date.now().toString(36);
+  const content = parts.filter(c => c?.type !== "text");
+  calls.forEach((c, k) => content.push({ type: "toolCall", id: `kj_${stamp}_${k}`, name: c.name, arguments: c.arguments }));
+  return { ...message, content, stopReason: "toolUse", fromJson: true };
+}
+
 export function textCall(text, emptyToo = true) {
   let t = String(text ?? "").trim();
   if (!t) return emptyToo;
@@ -272,6 +329,7 @@ export function installKeepGoing(pi, base = options(), { now = () => Date.now() 
     try { pi.setThinkingLevel?.(savedLevel); } catch {}
     savedLevel = null;
   };
+  const activeTools = () => { try { const a = pi.getActiveTools?.(); return Array.isArray(a) && a.length ? new Set(a) : null; } catch { return null; } };
   pi.on("agent_start", () => { lastStop = null; });
   pi.on("before_agent_start", (event, ctx) => {
     if (resending) resending = false;   // keep-going's own follow-up: the same task, same counts
@@ -319,11 +377,14 @@ export function installKeepGoing(pi, base = options(), { now = () => Date.now() 
   });
   pi.on("message_end", event => {
     if (event?.message?.role !== "assistant") return;
-    const repaired = profile?.callsInThinking ? callFromThinking(event.message) : null;
+    const active = activeTools();
+    const repaired = (profile?.callsInThinking ? callFromThinking(event.message, active ?? PI_TOOLS) : null) ??
+      (profile?.jsonCommands ? jsonToCalls(event.message, active ?? PI_TOOLS) : null);
     if (repaired) {
-      traceDecision("keep-going", "call_from_thinking", { calls: repaired.content.filter(c => c.type === "toolCall").map(c => c.name) });
+      traceDecision("keep-going", repaired.fromJson ? "calls_from_json" : "call_from_thinking", { calls: repaired.content.filter(c => c.type === "toolCall").map(c => c.name) });
       lastStop = "toolUse"; lastText = ""; lastCalled = true; lastThinking = "";
-      return { message: repaired };
+      const { fromJson, ...message } = repaired;
+      return { message };
     }
     lastStop = event.message.stopReason ?? null;
     lastError = lastStop === "error" ? String(event.message.errorMessage ?? "") : "";
@@ -348,7 +409,7 @@ export function installKeepGoing(pi, base = options(), { now = () => Date.now() 
   const hidden = m => (m?.role === "assistant" && !(m.content || []).some(c => c?.type === "toolCall") &&
       textCall(textOf(m), !!profile?.emptyIsCall)) ||
     (m?.role === "assistant" && m.stopReason === "error" && BROKEN_CALL.test(String(m.errorMessage ?? ""))) ||
-    (m?.role === "custom" && m.customType === "keep-going" && m.content === TEXT_CALL_NUDGE);
+    (m?.role === "custom" && m.customType === "keep-going" && String(m.content ?? "").startsWith(TEXT_CALL_START));
   pi.on("context", event => {
     const msgs = event?.messages;
     if (!Array.isArray(msgs) || !msgs.some(hidden)) return undefined;
@@ -369,7 +430,7 @@ export function installKeepGoing(pi, base = options(), { now = () => Date.now() 
       if (retries >= opts.textRetries) return undefined;
       retries++; lastStop = null;
       traceDecision("keep-going", "text_call_retry", { retries, text: lastText.slice(0, 200) });
-      return { entries: [...(event.entries || []), { type: "custom_message", customType: "keep-going", content: TEXT_CALL_NUDGE, display: true }], continue: true };
+      return { entries: [...(event.entries || []), { type: "custom_message", customType: "keep-going", content: textCallNudge(activeTools() && [...activeTools()]), display: true }], continue: true };
     }
     if (lastStop !== "length" || nudges >= opts.maxNudges) return undefined;
     nudges++; lastStop = null;

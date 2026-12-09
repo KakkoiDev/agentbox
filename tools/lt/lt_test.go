@@ -134,3 +134,32 @@ func TestViewFolderListsFiles(t *testing.T) {
 		t.Fatalf("code %d out %q", code, out)
 	}
 }
+
+// #98: 40 LFM tool errors were near-miss paths: the full path without the last folder (.../daily-totals/report.py for
+// .../daily-totals/workspace/report.py), the task folder written twice (kv-cli/workspace/kv.py), or /workspace/x.py.
+// A path whose trailing parts name one file in the task folder is read as that file, and the reply says so.
+func TestNearMissPathsResolveByTheirEnd(t *testing.T) {
+	root := setup(t, map[string]string{"report.py": "x = 1\n", "pkg/m.py": "y = 2\n"})
+	for _, p := range []string{filepath.Join(filepath.Dir(root), "report.py"), "kv-cli/workspace/report.py", "/workspace/pkg/m.py", "/elsewhere/pkg/m.py"} {
+		out, code := run(t, root, "", "view", p)
+		if code != 0 || !strings.Contains(out, "(read "+p+" as ") || !strings.Contains(out, "1| ") {
+			t.Fatalf("%s: code %d out %q", p, code, out)
+		}
+	}
+	// create: a path outside the folder is written inside it, under its file name
+	out, code := run(t, root, "print(1)\n", "create", "/workspace/test_fix.py")
+	if code != 0 || !strings.Contains(out, "as test_fix.py") {
+		t.Fatalf("code %d out %q", code, out)
+	}
+	if _, err := os.Stat(filepath.Join(root, "test_fix.py")); err != nil {
+		t.Fatal(err)
+	}
+	// a folder above the task folder (LFM's guess at where it is): the task folder's files
+	if out, code := run(t, root, "", "view", filepath.Dir(root)); code != 0 || !strings.Contains(out, "report.py\n") || !strings.Contains(out, "(read ") {
+		t.Fatalf("code %d out %q", code, out)
+	}
+	// nothing by that name: still refused or missing, nothing written outside
+	if out, code := run(t, root, "", "view", "/etc/passwd"); code == 0 || !strings.Contains(out, "outside") {
+		t.Fatalf("code %d out %q", code, out)
+	}
+}
