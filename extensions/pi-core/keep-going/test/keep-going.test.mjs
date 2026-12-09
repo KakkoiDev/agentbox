@@ -358,3 +358,34 @@ test("a JSON object that starts with a tool name, and any reply with LFM's call 
   assert.equal(textCall('{"summary": "done", "read": "the docs"}'), false);   // first key is not a tool
   assert.equal(textCall('<think>\nok\n</think>\n{"summary": "Multi-currency support added."}'), false);
 });
+
+// 2026-12-09 #97: 3 of 20 LFM tasks ended on an Ollama 500 after the model wrote a broken tool call ("invalid tool call
+// arguments ... unexpected end of JSON input", "does not match the expected peg-native format"). pi retried the same
+// request 3 times and gave up, so the task was graded on half-done files. Such an error is the model's output, not the
+// server: the task goes on with a note, the broken attempt is left out of later requests.
+test("a broken tool call reported by the engine is followed by a note instead of ending the task", async () => {
+  const { BROKEN_CALL_NUDGE } = await import("../keep-going.mjs");
+  const pi = fakePi(); installKeepGoing(pi, options({}));
+  pi.fire("before_agent_start", { systemPrompt: "base" }, ctx("lfm2.5:8b-a1b"));
+  const broken = { role: "assistant", stopReason: "error", content: [],
+    errorMessage: '500: {"message":"llama-server returned invalid tool call arguments for \\"edit\\": unexpected end of JSON input"}' };
+  pi.fire("message_end", { message: broken });
+  const r = pi.fire("agent_before_settle", { outcome: "error", entries: [] });
+  assert.equal(r.continue, true);
+  assert.equal(r.entries.at(-1).content, BROKEN_CALL_NUDGE);
+  // the broken reply is not sent again
+  const kept = pi.fire("context", { messages: [{ role: "user", content: "task" }, broken] });
+  assert.deepEqual(kept.messages, [{ role: "user", content: "task" }]);
+  // a format error counts too; at most 3 per task
+  const fmt = { ...broken, errorMessage: "llama-server chat error: map[code:500 message:The model produced output that does not match the expected peg-native format]" };
+  for (let i = 0; i < 2; i++) { pi.fire("message_end", { message: fmt }); assert.equal(pi.fire("agent_before_settle", { outcome: "error", entries: [] }).continue, true); }
+  pi.fire("message_end", { message: fmt });
+  assert.equal(pi.fire("agent_before_settle", { outcome: "error", entries: [] }), undefined);
+});
+
+test("other engine errors still end the task", () => {
+  const pi = fakePi(); installKeepGoing(pi, options({}));
+  pi.fire("before_agent_start", { systemPrompt: "base" }, ctx("lfm2.5:8b-a1b"));
+  pi.fire("message_end", { message: { role: "assistant", stopReason: "error", content: [], errorMessage: "connect ECONNREFUSED 127.0.0.1:11434" } });
+  assert.equal(pi.fire("agent_before_settle", { outcome: "error", entries: [] }), undefined);
+});

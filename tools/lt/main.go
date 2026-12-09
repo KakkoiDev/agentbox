@@ -58,6 +58,10 @@ func Run(root string, args []string, stdin io.Reader, out io.Writer) (code int) 
 	case "view":
 		need(1, "PATH [START [END]]")
 		p := inside(root, rest[0])
+		if st, err := os.Stat(p); err == nil && st.IsDir() {
+			listFiles(root, p, out)
+			return 0
+		}
 		lines := readLines(root, p)
 		start, end := 1, len(lines)
 		if len(rest) > 1 {
@@ -130,7 +134,7 @@ func Run(root string, args []string, stdin io.Reader, out io.Writer) (code int) 
 				return nil
 			}
 			if d.IsDir() {
-				if p != base && (strings.HasPrefix(d.Name(), ".") || d.Name() == "__pycache__" || d.Name() == "node_modules") {
+				if p != base && skipDir(d.Name()) {
 					return filepath.SkipDir
 				}
 				return nil
@@ -220,6 +224,30 @@ func readLines(root, p string) []string {
 	return splitLines(string(b))
 }
 
+// listFiles prints the files under dir (what view on a folder shows), skipping the folders find skips.
+func listFiles(root, dir string, out io.Writer) {
+	fmt.Fprintf(out, "%s is a folder. Files in it:\n", rel(root, dir))
+	n := 0
+	filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		if d.IsDir() {
+			if p != dir && skipDir(d.Name()) {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if n++; n <= 200 {
+			fmt.Fprintln(out, rel(root, p))
+		}
+		return nil
+	})
+	if n > 200 {
+		fmt.Fprintf(out, "... %d files in all\n", n)
+	}
+}
+
 func similar(root, name string) []string {
 	var m []string
 	filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
@@ -296,4 +324,8 @@ func main() {
 		root, _ = os.Getwd()
 	}
 	os.Exit(Run(root, args, os.Stdin, os.Stdout))
+}
+
+func skipDir(name string) bool {
+	return strings.HasPrefix(name, ".") || name == "__pycache__" || name == "node_modules"
 }

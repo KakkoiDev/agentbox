@@ -113,6 +113,12 @@ export function compactPrompt(model, prompt, cwd = process.cwd()) {
 // maxNudges), and the reply and the note are left out of the model's later requests (see the context handler).
 export const TEXT_CALL_NUDGE = "Your last reply was a tool call or a plan written as text, so nothing ran and nothing changed. " +
   "Do not write JSON or a plan. Make the next step now as a real tool call (read, bash, edit or write).";
+// 2026-12-09 #97: the engine (Ollama's llama-server) answers a tool call the model broke with a 500; pi retries the same
+// request and ends the task. These errors are the model's output, so the task goes on with this note (3 times at most).
+export const BROKEN_CALL_NUDGE = "Your last tool call was cut off or malformed, so it did not run. " +
+  "Make it again as one complete tool call with short arguments (change a few lines at a time).";
+export const BROKEN_CALL = /invalid tool call arguments|does not match the expected [\w-]+ format|failed to parse tool call/i;
+const BROKEN_RETRIES = 3;
 // pi's tools and small-tools' (the line-number tools LFM gets in their place)
 const PI_TOOLS = new Set(["read", "bash", "edit", "write", "grep", "find", "ls",
   "view_file", "replace_lines", "insert_lines", "create_file", "find_text", "run_tests"]);
@@ -258,7 +264,7 @@ import { traceDecision } from "../../../lib/trace.mjs";
 
 export function installKeepGoing(pi, base = options(), { now = () => Date.now() } = {}) {
   let opts = base;
-  let lastText = "", lastCalled = false, profile = null, retries = 0;
+  let lastText = "", lastCalled = false, profile = null, retries = 0, broken = 0, lastError = "";
   let lastStop = null, lastThinking = "", nudges = 0, calls = 0, wrote = false, drafts = 0;
   let turnStart = null, acting = false, streamed = "", cut = false, resending = false, savedLevel = null;
   const restoreLevel = () => {
@@ -269,7 +275,7 @@ export function installKeepGoing(pi, base = options(), { now = () => Date.now() 
   pi.on("agent_start", () => { lastStop = null; });
   pi.on("before_agent_start", (event, ctx) => {
     if (resending) resending = false;   // keep-going's own follow-up: the same task, same counts
-    else { nudges = 0; calls = 0; wrote = false; drafts = 0; retries = 0; restoreLevel(); }
+    else { nudges = 0; calls = 0; wrote = false; drafts = 0; retries = 0; broken = 0; restoreLevel(); }
     opts = tuned(modelId(ctx), base);
     profile = PROFILES.find(p => p.match(modelId(ctx)));
     const rules = rulesFor(modelId(ctx), opts);
@@ -320,6 +326,7 @@ export function installKeepGoing(pi, base = options(), { now = () => Date.now() 
       return { message: repaired };
     }
     lastStop = event.message.stopReason ?? null;
+    lastError = lastStop === "error" ? String(event.message.errorMessage ?? "") : "";
     const parts = event.message.content || [];
     lastText = parts.filter(c => c?.type === "text").map(c => c.text || "").join("\n");
     lastCalled = parts.some(c => c?.type === "toolCall");
@@ -340,6 +347,7 @@ export function installKeepGoing(pi, base = options(), { now = () => Date.now() 
   const textOf = m => (Array.isArray(m?.content) ? m.content : []).filter(c => c?.type === "text").map(c => c.text || "").join("\n");
   const hidden = m => (m?.role === "assistant" && !(m.content || []).some(c => c?.type === "toolCall") &&
       textCall(textOf(m), !!profile?.emptyIsCall)) ||
+    (m?.role === "assistant" && m.stopReason === "error" && BROKEN_CALL.test(String(m.errorMessage ?? ""))) ||
     (m?.role === "custom" && m.customType === "keep-going" && m.content === TEXT_CALL_NUDGE);
   pi.on("context", event => {
     const msgs = event?.messages;
@@ -347,7 +355,14 @@ export function installKeepGoing(pi, base = options(), { now = () => Date.now() 
     return { messages: msgs.filter(m => !hidden(m)) };
   });
   pi.on("agent_before_settle", event => {
-    if (budgetStopped() || event?.continue || event?.outcome !== "completed") return undefined;
+    if (budgetStopped() || event?.continue) return undefined;
+    if (event?.outcome === "error" && lastStop === "error" && BROKEN_CALL.test(lastError)) {
+      if (broken >= BROKEN_RETRIES) return undefined;
+      broken++; lastStop = null;
+      traceDecision("keep-going", "broken_call_retry", { broken, error: lastError.slice(0, 200) });
+      return { entries: [...(event.entries || []), { type: "custom_message", customType: "keep-going", content: BROKEN_CALL_NUDGE, display: true }], continue: true };
+    }
+    if (event?.outcome !== "completed") return undefined;
     // an empty reply only for the models that end tasks with one by mistake (LFM: 4 of 103 turns in #84); for others it
     // can be the normal end after their last tool call
     if (lastStop === "stop" && !lastCalled && textCall(lastText, !!profile?.emptyIsCall)) {

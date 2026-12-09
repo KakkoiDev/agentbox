@@ -125,3 +125,12 @@ func TestFindListsFileLineText(t *testing.T) {
 		t.Fatalf("code %d out %q", code, out)
 	}
 }
+
+// #98: LFM's first call was view_file on the task folder; "is a directory" told it nothing.
+func TestViewFolderListsFiles(t *testing.T) {
+	root := setup(t, map[string]string{"a.py": "x\n", "pkg/b.py": "y\n", ".git/HEAD": "z\n"})
+	out, code := run(t, root, "", "view", ".")
+	if code != 0 || !strings.Contains(out, "a.py\n") || !strings.Contains(out, "pkg/b.py\n") || strings.Contains(out, ".git") {
+		t.Fatalf("code %d out %q", code, out)
+	}
+}
