@@ -277,6 +277,11 @@ function jsonToCalls(message, tools) {
   return { ...message, content, stopReason: "toolUse", fromJson: true };
 }
 
+// only tool-argument names: {"port": 8080} or {"summary": ...} can be a real answer (LFM also answers people in mini)
+const ARG_KEYS = new Set(["path", "file", "file_path", "filepath", "filename", "files", "cwd", "dir", "directory", "start", "end",
+  "start_line", "end_line", "line", "lines", "after", "command", "cmd", "content", "new_text", "old_text", "pattern", "relative_path", "view_file_path"]);
+const argKeysOnly = keys => keys.length > 0 && keys.every(k => ARG_KEYS.has(k.toLowerCase()));
+
 export function textCall(text, emptyToo = true) {
   let t = String(text ?? "").trim();
   if (!t) return emptyToo;
@@ -288,9 +293,15 @@ export function textCall(text, emptyToo = true) {
   if (!t.startsWith("{")) return false;
   let d;
   // broken JSON that opens with a tool or plan key: {"edit": [..., or {"edit", "path": ... (#95)
-  try { d = JSON.parse(t); } catch { return /^\{\s*"(commands|keystrokes|analysis|plan|diff|read|bash|edit|write|grep|find|ls)("\s*[:,]|\()/.test(t); }
+  try { d = JSON.parse(t); } catch {
+    if (/^\{\s*"(commands|keystrokes|analysis|plan|diff|read|bash|edit|write|grep|find|ls)("\s*[:,]|\()/.test(t)) return true;
+    // LFM (#101): {"path": "config.py", 'start': 1} -- a broken object of tool-argument keys
+    return emptyToo && argKeysOnly([...t.matchAll(/(?:^\{|,)\s*["'](\w+)["']\s*:/g)].map(m => m[1]));
+  }
   if (!d || typeof d !== "object" || Array.isArray(d)) return false;
   const keys = Object.keys(d);
+  // LFM (#101): an object of tool-argument keys only ({"cwd", "files"}, {"start", "end"}) is a call, not an answer
+  if (emptyToo && argKeysOnly(keys)) return true;
   if (emptyToo && keys.some(k => k === "diff" || k === "patch")) return true;   // a patch in JSON, alone or with a summary (#95)
   // #95: {"edit", "bash"}; #96: {"read": "<path>", "limit": 50} (a tool name first, its arguments after)
   return keys.some(k => PLAN_KEYS.has(k)) || (keys.length > 0 && PI_TOOLS.has(keys[0]));
@@ -426,7 +437,7 @@ export function installKeepGoing(pi, base = options(), { now = () => Date.now() 
     restoreLevel();   // it acted: the thinking level it had before a turn-time cut
     if ((event?.toolName === "write" || event?.toolName === "edit") && !event.isError) wrote = true;
     const cmd = String(event?.input?.command ?? "");
-    if (event?.toolName === "run_tests" || (event?.toolName === "bash" && TEST_RUN.test(cmd))) { if (!event.isError) unchecked = false; }
+    if (event?.toolName === "run_tests" || (event?.toolName === "bash" && TEST_RUN.test(cmd))) unchecked = !!event.isError;   // a failing run: still to fix
     else if ((WRITE_TOOLS.has(event?.toolName) && !event.isError) || (event?.toolName === "bash" && BASH_WRITE.test(cmd))) unchecked = true;
     if (event?.toolName === "bash" && !event.isError && BASH_WRITE.test(String(event?.input?.command ?? ""))) wrote = true;
     if (wrote || !opts.draftAfter || drafts >= 2 || calls < opts.draftAfter * (drafts + 1)) return undefined;

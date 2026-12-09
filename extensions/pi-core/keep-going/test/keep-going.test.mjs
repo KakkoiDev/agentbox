@@ -485,3 +485,25 @@ test("LFM: finishing with changes no passing test run has checked gets a run-the
   other.fire("tool_result", { toolName: "write", isError: false, input: {} });
   assert.equal(done(other), undefined);
 });
+
+// #101: LFM ended parse-config on {"path": "config.py", 'start': 1, 'end': 100} and calc-evaluator on
+// {"cwd": ..., "files": [...]}: calls written as text with argument keys only. For LFM a reply that is only a JSON object
+// of tool-argument keys is a call; any other key ({"port": 8080}, {"result": ...}) can be a real answer. Other models: unchanged.
+test("LFM: a bare JSON object with no answer in it is a call written as text", () => {
+  assert.equal(textCall(`{\n  "path": "config.py",\n  'start': 1,\n  'end': 100\n}`, true), true);
+  assert.equal(textCall('{"cwd": "/w", "files": ["calc.py"]}', true), true);
+  assert.equal(textCall('{"start": 0, "end": 400}', true), true);
+  assert.equal(textCall('{"summary": "done", "changes_made": ["x"]}', true), false);
+  assert.equal(textCall('{"result": "All 5 tests pass."}', true), false);
+  assert.equal(textCall('{"path": "a.py", "port": 8080}', true), false);
+  assert.equal(textCall('{"cwd": "/w", "files": ["calc.py"]}', false), false);
+});
+
+// #101: bugfix-inventory ran the tests, saw 2 fail, explained why in prose and stopped without a change.
+test("LFM: finishing right after a failing test run gets the run-the-tests note too", () => {
+  const pi = fakePi(); pi.getActiveTools = () => ["view_file", "run_tests", "bash"];
+  installKeepGoing(pi, options({})); pi.fire("before_agent_start", { systemPrompt: "b" }, ctx("lfm2.5:8b-a1b"));
+  pi.fire("tool_result", { toolName: "run_tests", isError: true, input: {} });
+  pi.fire("message_end", { message: { role: "assistant", stopReason: "stop", content: [{ type: "text", text: "Two tests fail because remove raises." }] } });
+  assert.equal(settle(pi).continue, true);
+});
