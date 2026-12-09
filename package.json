@@ -10,7 +10,7 @@
   "os": ["darwin"],
   "scripts": {
     "test:vm": "node --test test/e2e/vm-isolation.test.mjs",
-    "test": "node --test 'test/*.test.mjs' 'extensions/codex-compaction/test/*.test.mjs' 'extensions/pi-core/local-model-guard/test/*.test.mjs' 'extensions/pi-core/execution-budget/test/*.test.mjs' 'extensions/pi-core/trace/test/*.test.mjs' 'extensions/pi-core/keep-going/test/*.test.mjs' 'extensions/pi-core/stay-inside/test/*.test.mjs' 'extensions/pi-core/check-sums/test/*.test.mjs' 'extensions/pi-core/coding-boost/test/*.test.mjs' 'extensions/pi-core/async-rewake/test/*.test.js'"
+    "test": "node --test 'test/*.test.mjs' 'extensions/codex-compaction/test/*.test.mjs' 'extensions/pi-core/local-model-guard/test/*.test.mjs' 'extensions/pi-core/execution-budget/test/*.test.mjs' 'extensions/pi-core/trace/test/*.test.mjs' 'extensions/pi-core/keep-going/test/*.test.mjs' 'extensions/pi-core/stay-inside/test/*.test.mjs' 'extensions/pi-core/small-tools/test/*.test.mjs' 'extensions/pi-core/check-sums/test/*.test.mjs' 'extensions/pi-core/coding-boost/test/*.test.mjs' 'extensions/pi-core/async-rewake/test/*.test.js'"
   },
   "dependencies": {
     "@kakkoidev/ai-core": "github:KakkoiDev/ai-core#v0.5.2"

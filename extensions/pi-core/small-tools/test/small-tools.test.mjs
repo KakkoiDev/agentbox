@@ -1,0 +1,66 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { mkdtempSync, writeFileSync, readFileSync, existsSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { execFileSync } from "node:child_process";
+import { installSmallTools, options, TOOL_NAMES, prepare } from "../small-tools.mjs";
+
+const LT = join(mkdtempSync(join(tmpdir(), "lt-bin-")), "lt");
+execFileSync("go", ["build", "-o", LT, "."], { cwd: new URL("../../../../tools/lt/", import.meta.url).pathname });
+
+function fakePi() {
+  const handlers = {}, tools = {}; let active = ["read", "bash", "edit", "write"];
+  return {
+    tools, get active() { return active; },
+    on: (e, h) => { (handlers[e] ||= []).push(h); },
+    registerTool: t => { tools[t.name] = t; },
+    getActiveTools: () => active, setActiveTools: a => { active = a; },
+    fire: (e, ev, ctx) => (handlers[e] || []).map(h => h(ev, ctx)).find(r => r !== undefined),
+  };
+}
+const ctx = (model, cwd = "/w") => ({ model: { id: model }, cwd });
+
+test("LFM gets the line-number tools plus bash in place of read, edit and write", () => {
+  const pi = fakePi(); installSmallTools(pi, options({ AGENTBOX_LT: LT }));
+  pi.fire("before_agent_start", { systemPrompt: "x" }, ctx("lfm2.5:8b-a1b"));
+  assert.deepEqual([...pi.active].sort(), [...TOOL_NAMES, "bash"].sort());
+});
+
+test("other models keep their tools; off turns it off; a missing lt binary leaves pi's tools", () => {
+  for (const [model, env] of [["gpt-oss:20b", { AGENTBOX_LT: LT }], ["lfm2.5:8b-a1b", { AGENTBOX_LT: LT, AGENTBOX_SMALL_TOOLS: "off" }],
+                              ["lfm2.5:8b-a1b", { AGENTBOX_LT: "/nope/lt" }]]) {
+    const pi = fakePi(); installSmallTools(pi, options(env));
+    pi.fire("before_agent_start", { systemPrompt: "x" }, ctx(model));
+    assert.deepEqual(pi.active, ["read", "bash", "edit", "write"], `${model} ${JSON.stringify(env)}`);
+  }
+  const pi = fakePi(); installSmallTools(pi, options({ AGENTBOX_LT: LT, AGENTBOX_SMALL_TOOLS: "on" }));
+  pi.fire("before_agent_start", { systemPrompt: "x" }, ctx("gpt-oss:20b"));
+  assert.ok(pi.active.includes("replace_lines"));
+});
+
+test("the tools run lt in the task folder: view, replace by line number, syntax report", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "st-"));
+  writeFileSync(join(dir, "a.py"), "def f():\n    return 1\n");
+  const pi = fakePi(); installSmallTools(pi, options({ AGENTBOX_LT: LT }));
+  const call = (name, args) => pi.tools[name].execute("id", args, undefined, undefined, { cwd: dir });
+  const v = await call("view_file", { path: "a.py" });
+  assert.match(v.content[0].text, /2\| {5}return 1/);   // "| " then the 4-space indent
+  const r = await call("replace_lines", { path: join(dir, "a.py"), start: 2, end: 2, new_text: "    return 2" });
+  assert.equal(readFileSync(join(dir, "a.py"), "utf8"), "def f():\n    return 2\n");
+  assert.match(r.content[0].text, /replaced lines 2-2/);
+  await call("create_file", { path: "pkg/b.py", content: "x = (\n" });
+  assert.ok(existsSync(join(dir, "pkg/b.py")));
+  const bad = await call("replace_lines", { path: "a.py", start: 5, end: 9, new_text: "" });
+  assert.equal(bad.isError, true);
+  assert.match(bad.content[0].text, /has 2 lines/);
+  const out = await call("view_file", { path: "../etc/passwd" });
+  assert.equal(out.isError, true);
+});
+
+test("forgiving arguments: file_path/file for path, numbers as strings, text/content for new_text", () => {
+  assert.deepEqual(prepare("replace_lines", { file_path: "a.py", start: "3", end: "4", text: "x" }),
+    { path: "a.py", start: 3, end: 4, new_text: "x" });
+  assert.deepEqual(prepare("insert_lines", { file: "a.py", after_line: "0", content: "x" }), { path: "a.py", after: 0, new_text: "x" });
+  assert.deepEqual(prepare("view_file", { path: "a.py", start_line: 1, end_line: "9" }), { path: "a.py", start: 1, end: 9 });
+});

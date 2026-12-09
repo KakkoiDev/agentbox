@@ -113,7 +113,9 @@ export function compactPrompt(model, prompt, cwd = process.cwd()) {
 // maxNudges), and the reply and the note are left out of the model's later requests (see the context handler).
 export const TEXT_CALL_NUDGE = "Your last reply was a tool call or a plan written as text, so nothing ran and nothing changed. " +
   "Do not write JSON or a plan. Make the next step now as a real tool call (read, bash, edit or write).";
-const PI_TOOLS = new Set(["read", "bash", "edit", "write", "grep", "find", "ls"]);
+// pi's tools and small-tools' (the line-number tools LFM gets in their place)
+const PI_TOOLS = new Set(["read", "bash", "edit", "write", "grep", "find", "ls",
+  "view_file", "replace_lines", "insert_lines", "create_file", "find_text", "run_tests"]);
 const PLAN_KEYS = new Set(["commands", "keystrokes", "analysis", "plan", "tool", "tool_name", "arguments"]);
 
 // LFM's native call list, `[name(key=value, ...), ...]` with Python literals (strings in ' " or triple quotes, numbers,
