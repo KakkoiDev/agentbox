@@ -200,3 +200,60 @@ test("bash commands that write files count as writing", () => {
   for (const c of ["python3 -m pytest -q 2>&1 | tail", "ls -la", "cat calc.py", "grep -n foo f.py >/dev/null", "node t.js 2>&1",
     "test $a -gt 1"]) assert.ok(!BASH_WRITE.test(c), c);
 });
+
+// 2026-12-09 (LFM2.5-8B-A1B): under pi's coding prompt it wrote its tool calls as JSON text ({"commands": [{"keystrokes": ...}]},
+// {"analysis": ...}, {"edit": {...}}) and pi ended the task on it: 0 of 20 agent tasks.
+import { compactPrompt, textCall, TEXT_CALL_NUDGE } from "../keep-going.mjs";
+
+const PI_PROMPT = "You are an expert coding assistant operating inside pi, a coding agent harness. You help users.\n\n<tools>\n- read: Read\n</tools>\n\n<rules>\n- Use bash\n</rules>\n\n<docs>\nPi documentation\n</docs>\n\n<cwd>\n/w/task one\n</cwd>\n\nmini's rules: answer in the asker's language.";
+
+test("LFM gets the compact prompt: pi's generic preamble goes, everything after it stays", () => {
+  const pi = fakePi(); installKeepGoing(pi, options({}));
+  const r = pi.fire("before_agent_start", { systemPrompt: PI_PROMPT }, ctx("lfm2.5:8b-a1b"));
+  assert.ok(r.systemPrompt.startsWith("You are a coding agent. Current folder: /w/task one\n"), r.systemPrompt);
+  for (const gone of ["expert coding assistant", "<tools>", "<rules>", "<docs>"]) assert.ok(!r.systemPrompt.includes(gone), gone);
+  assert.ok(r.systemPrompt.includes("<cwd>\n/w/task one\n</cwd>"));
+  assert.ok(r.systemPrompt.endsWith("mini's rules: answer in the asker's language."));
+  for (const id of ["lfm2.5-8b-a1b-t02", "LFM2.5-8B-A1B"]) assert.equal(compactPrompt(id, PI_PROMPT), r.systemPrompt);
+});
+
+test("other models keep pi's prompt", () => {
+  for (const id of ["flint-1.1:40b-ud-q3_k_xl", "gemma4:e4b-mlx", "gpt-oss:20b"]) assert.equal(compactPrompt(id, PI_PROMPT), null);
+});
+
+test("tool calls and plans written as text are recognised; real answers are not", () => {
+  for (const t of ['\n\n{\n  "commands": [{"keystrokes": "ls -la\\n"}]\n}', '{"analysis": "first list files"}', '{"read": {"path": "a.py"}}',
+                   "{\"edit\": {\"path\": \"s.py\", \"oldText\": 'def f():', \"newText\": 'x'}}", '```json\n{"bash": {"command": "ls"}}\n```', "", "  \n"]) {
+    assert.equal(textCall(t), true, JSON.stringify(t));
+  }
+  for (const t of ["All 4 tests pass: fixed low_stock.", '{"port": 8080}', "Here is the config:\n```json\n{\"port\": 1}\n```"]) {
+    assert.equal(textCall(t), false, t);
+  }
+});
+
+test("a turn that ends with a call written as text gets a note to make the call, within maxNudges", () => {
+  const pi = fakePi(); installKeepGoing(pi, options({ PI_KEEP_GOING_MAX_NUDGES: "1" }));
+  pi.fire("before_agent_start", { systemPrompt: "base" }, ctx("lfm2.5:8b-a1b"));
+  pi.fire("message_end", { message: { role: "assistant", stopReason: "stop", content: [{ type: "text", text: '{"commands": [{"keystrokes": "ls"}]}' }] } });
+  const r = settle(pi);
+  assert.equal(r.continue, true);
+  assert.equal(r.entries.at(-1).content, TEXT_CALL_NUDGE);
+  pi.fire("message_end", { message: { role: "assistant", stopReason: "stop", content: [{ type: "text", text: "" }] } });
+  assert.equal(settle(pi), undefined);   // limit reached
+});
+
+test("an empty reply is a call by mistake only for LFM", () => {
+  for (const [id, want] of [["lfm2.5:8b-a1b", true], ["gpt-oss:20b", undefined]]) {
+    const pi = fakePi(); installKeepGoing(pi, options({}));
+    pi.fire("before_agent_start", { systemPrompt: "base" }, ctx(id));
+    pi.fire("message_end", { message: { role: "assistant", stopReason: "stop", content: [{ type: "text", text: "" }] } });
+    assert.equal(settle(pi)?.continue, want, id);
+  }
+});
+
+test("a real final answer still ends the task", () => {
+  const pi = fakePi(); installKeepGoing(pi, options({}));
+  pi.fire("before_agent_start", { systemPrompt: "base" }, ctx("lfm2.5:8b-a1b"));
+  pi.fire("message_end", { message: { role: "assistant", stopReason: "stop", content: [{ type: "text", text: "Done: transfer() added, tests pass." }] } });
+  assert.equal(settle(pi), undefined);
+});

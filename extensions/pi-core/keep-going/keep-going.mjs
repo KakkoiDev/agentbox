@@ -87,7 +87,46 @@ export const PROFILES = [
   // the draft note after 6 calls, and the local and spec rules.
   { id: "flint", match: model => /^flint(?::|-|$)/i.test(model ?? ""), rules: ["terse", "budget", "ship", "local", "spec"],
     turnSeconds: 300, draftAfter: 6 },
+  // 2026-12-09: LFM2.5 (Liquid AI): the compact prompt above in place of pi's preamble
+  { id: "lfm", match: model => /^lfm/i.test(model ?? ""), rules: [], compact: true, emptyIsCall: true },
 ];
+
+// 2026-12-09 (LFM2.5-8B-A1B, Liquid AI): under pi's coding prompt it wrote its tool calls as JSON text in the agent-terminal
+// style it was trained on ({"commands": [{"keystrokes": "ls -la\n"}]}, {"analysis": ...}, {"edit": {...}}), so pi ended
+// the task on its first or second turn: 0 of 20 agentic tasks. Native tool calls on the first turns of six tasks (Ollama):
+// pi's prompt 4/12; this compact prompt in its place 14/18 (other compact wordings 9-14/18; adding the edit format and
+// stay-in-the-folder rules: 12/18). pi's generic preamble (its intro, <tools>, <rules>, <docs>) is replaced; whatever
+// follows it (the folder, project context, appended rules such as mini's) stays.
+export const COMPACT = cwd => `You are a coding agent. Current folder: ${cwd}\nUse the tools to do the task. Do not describe a ` +
+  "plan; call a tool. When the tests pass, reply with a short summary.";
+const PI_INTRO = /^You are an expert coding assistant operating inside pi[^\n]*\n+/;
+
+export function compactPrompt(model, prompt, cwd = process.cwd()) {
+  if (typeof prompt !== "string" || !PROFILES.find(p => p.match(model))?.compact) return null;
+  const folder = prompt.match(/<cwd>\n([^\n]*)\n<\/cwd>/)?.[1] ?? cwd;
+  const body = prompt.replace(PI_INTRO, "").replace(/<(tools|rules|docs)>[\s\S]*?<\/\1>\n*/g, "").trim();
+  return `${COMPACT(folder)}\n\n${body}`.trim();
+}
+
+// The same models, on any turn: a reply that is a tool call or a plan written as JSON, or empty, is not an answer. pi
+// would end the task on it; it gets a note instead (counted with the other notes, maxNudges).
+export const TEXT_CALL_NUDGE = "Your last reply was a tool call or a plan written as text, so nothing ran and nothing changed. " +
+  "Do not write JSON or a plan. Make the next step now as a real tool call (read, bash, edit or write).";
+const PI_TOOLS = new Set(["read", "bash", "edit", "write", "grep", "find", "ls"]);
+const PLAN_KEYS = new Set(["commands", "keystrokes", "analysis", "plan", "tool", "tool_name", "arguments"]);
+
+export function textCall(text, emptyToo = true) {
+  let t = String(text ?? "").trim();
+  if (!t) return emptyToo;
+  const fence = t.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/);
+  if (fence) t = fence[1];
+  if (!t.startsWith("{")) return false;
+  let d;
+  try { d = JSON.parse(t); } catch { return /^\{\s*"(commands|keystrokes|analysis|plan|read|bash|edit|write)"\s*:/.test(t); }
+  if (!d || typeof d !== "object" || Array.isArray(d)) return false;
+  const keys = Object.keys(d);
+  return keys.some(k => PLAN_KEYS.has(k)) || (keys.length === 1 && PI_TOOLS.has(keys[0]));
+}
 
 export function options(env = process.env) {
   const n = Number(env.PI_KEEP_GOING_MAX_NUDGES);
@@ -95,6 +134,7 @@ export function options(env = process.env) {
     maxNudges: Number.isFinite(n) && n >= 0 ? n : 3,
     carry: Number.isFinite(Number(env.PI_KEEP_GOING_CARRY)) && env.PI_KEEP_GOING_CARRY !== undefined && env.PI_KEEP_GOING_CARRY !== "" ? Number(env.PI_KEEP_GOING_CARRY) : CARRY,
     rules: (env.PI_KEEP_GOING_RULES ?? "auto").trim(),   // auto (by model) | off | a comma list of rule names
+    compact: (env.PI_KEEP_GOING_COMPACT ?? "auto").trim() !== "off",   // the compact prompt for models whose profile asks for it
     draftSet: !!env.PI_KEEP_GOING_DRAFT_AFTER,
     turnSet: env.PI_KEEP_GOING_TURN_SECONDS !== undefined && env.PI_KEEP_GOING_TURN_SECONDS !== "",
     draftAfter: Number.isFinite(Number(env.PI_KEEP_GOING_DRAFT_AFTER)) && env.PI_KEEP_GOING_DRAFT_AFTER ? Number(env.PI_KEEP_GOING_DRAFT_AFTER) : DRAFT_AFTER,   // 0 = off
@@ -131,6 +171,7 @@ import { traceDecision } from "../../../lib/trace.mjs";
 
 export function installKeepGoing(pi, base = options(), { now = () => Date.now() } = {}) {
   let opts = base;
+  let lastText = "", lastCalled = false, profile = null;
   let lastStop = null, lastThinking = "", nudges = 0, calls = 0, wrote = false, drafts = 0;
   let turnStart = null, acting = false, streamed = "", cut = false, resending = false, savedLevel = null;
   const restoreLevel = () => {
@@ -143,9 +184,14 @@ export function installKeepGoing(pi, base = options(), { now = () => Date.now() 
     if (resending) resending = false;   // keep-going's own follow-up: the same task, same counts
     else { nudges = 0; calls = 0; wrote = false; drafts = 0; restoreLevel(); }
     opts = tuned(modelId(ctx), base);
+    profile = PROFILES.find(p => p.match(modelId(ctx)));
     const rules = rulesFor(modelId(ctx), opts);
-    if (!rules.length || typeof event?.systemPrompt !== "string") return undefined;
-    return { systemPrompt: `${event.systemPrompt}\n\n${rules.map(r => RULES[r]).join("\n\n")}` };
+    if (typeof event?.systemPrompt !== "string") return undefined;
+    const compact = opts.compact ? compactPrompt(modelId(ctx), event.systemPrompt) : null;
+    if (compact) traceDecision("keep-going", "compact_prompt", { model: modelId(ctx) });
+    if (!rules.length && !compact) return undefined;
+    const prompt = compact ?? event.systemPrompt;
+    return { systemPrompt: rules.length ? `${prompt}\n\n${rules.map(r => RULES[r]).join("\n\n")}` : prompt };
   });
   // The turn-time cut: a turn that has streamed only thinking for opts.turnMs is aborted (agent_settled sends the note).
   pi.on("message_start", event => {
@@ -181,6 +227,9 @@ export function installKeepGoing(pi, base = options(), { now = () => Date.now() 
   pi.on("message_end", event => {
     if (event?.message?.role !== "assistant") return;
     lastStop = event.message.stopReason ?? null;
+    const parts = event.message.content || [];
+    lastText = parts.filter(c => c?.type === "text").map(c => c.text || "").join("\n");
+    lastCalled = parts.some(c => c?.type === "toolCall");
     lastThinking = (event.message.content || []).filter(c => c?.type === "thinking").map(c => c.thinking || "").join("\n");
   });
   pi.on("tool_result", event => {
@@ -194,7 +243,15 @@ export function installKeepGoing(pi, base = options(), { now = () => Date.now() 
     return { content: [...(event.content || []), { type: "text", text: `\n${draftNote(calls)}` }] };
   });
   pi.on("agent_before_settle", event => {
-    if (budgetStopped() || event?.continue || event?.outcome !== "completed" || lastStop !== "length" || nudges >= opts.maxNudges) return undefined;
+    if (budgetStopped() || event?.continue || event?.outcome !== "completed" || nudges >= opts.maxNudges) return undefined;
+    // an empty reply only for the models that end tasks with one by mistake (LFM: 4 of 103 turns in #84); for others it
+    // can be the normal end after their last tool call
+    if (lastStop === "stop" && !lastCalled && textCall(lastText, !!profile?.emptyIsCall)) {
+      nudges++; lastStop = null;
+      traceDecision("keep-going", "text_call_nudge", { nudges, text: lastText.slice(0, 200) });
+      return { entries: [...(event.entries || []), { type: "custom_message", customType: "keep-going", content: TEXT_CALL_NUDGE, display: true }], continue: true };
+    }
+    if (lastStop !== "length") return undefined;
     nudges++; lastStop = null;
     const content = lengthNote(lastThinking, opts.carry); lastThinking = "";
     traceDecision("keep-going", "length_nudge", { nudges, content });
