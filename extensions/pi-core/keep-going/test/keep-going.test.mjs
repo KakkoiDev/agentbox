@@ -343,6 +343,18 @@ test("left alone: a call in thinking when the reply has text or a call, unknown 
 // #95 endings the detector still missed: a diff wrapped in JSON, and broken JSON that opens with a tool name.
 test("JSON {diff: ...} and broken JSON opening with a tool name are calls written as text", () => {
   assert.equal(textCall('{\n  "diff": "--- a/s.py\\n+++ b/s.py\\n@@ -1 +1 @@\\n-a\\n+b"\n}', true), true);
+  assert.equal(textCall('{"diff": "--- a/s.py\\n+++ b/s.py", "summary": "Optimized sessionize."}', true), true);
+  assert.equal(textCall('{"diff": "--- a/s.py", "summary": "x"}', false), false);   // other models: may be the asked-for answer
   assert.equal(textCall('{\n  "edit",\n  "path": "o.py",\n  "oldText=\'x\'"}'), true);
   assert.equal(textCall('{\n  "edit": [\n    {\n      "newText": "a\\q"'), true);
+});
+
+// #96 endings still missed: {"read": "<path>", "limit": 50} (a tool name first, then its arguments) and a native call
+// mangled into JSON ({"read(path='...')]<|tool_call_end|>). A JSON summary after a leaked <think> stays an answer.
+test("a JSON object that starts with a tool name, and any reply with LFM's call markers, are calls written as text", () => {
+  assert.equal(textCall('{\n  "read": "/w/patch.py",\n  "limit": 50\n}'), true);
+  assert.equal(textCall(`{\n  "read(path='/w/todo.py')]<|tool_call_end|>`), true);
+  assert.equal(textCall("I will call <|tool_call_start|>[read(path='a')]", true), true);
+  assert.equal(textCall('{"summary": "done", "read": "the docs"}'), false);   // first key is not a tool
+  assert.equal(textCall('<think>\nok\n</think>\n{"summary": "Multi-currency support added."}'), false);
 });

@@ -195,6 +195,7 @@ export function callFromThinking(message, tools = PI_TOOLS) {
 export function textCall(text, emptyToo = true) {
   let t = String(text ?? "").trim();
   if (!t) return emptyToo;
+  if (/<\|tool_call_(start|end)\|>/.test(t)) return true;   // LFM's native call markers in the text: a mangled call (#96)
   // the whole reply is a patch (```diff or ---/+++ headers): the change was written out, not made (LFM, #95)
   if (emptyToo && /^(```(diff|patch)\s*\n)?(--- \S+\n\+\+\+ \S+|diff --git )/.test(t)) return true;
   const fence = t.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/);
@@ -202,11 +203,12 @@ export function textCall(text, emptyToo = true) {
   if (!t.startsWith("{")) return false;
   let d;
   // broken JSON that opens with a tool or plan key: {"edit": [..., or {"edit", "path": ... (#95)
-  try { d = JSON.parse(t); } catch { return /^\{\s*"(commands|keystrokes|analysis|plan|diff|read|bash|edit|write|grep|find|ls)"\s*[:,]/.test(t); }
+  try { d = JSON.parse(t); } catch { return /^\{\s*"(commands|keystrokes|analysis|plan|diff|read|bash|edit|write|grep|find|ls)("\s*[:,]|\()/.test(t); }
   if (!d || typeof d !== "object" || Array.isArray(d)) return false;
   const keys = Object.keys(d);
-  if (emptyToo && keys.length === 1 && (keys[0] === "diff" || keys[0] === "patch")) return true;   // a patch in JSON (#95)
-  return keys.some(k => PLAN_KEYS.has(k)) || (keys.length > 0 && keys.every(k => PI_TOOLS.has(k)));   // #95: {"edit", "bash"}
+  if (emptyToo && keys.some(k => k === "diff" || k === "patch")) return true;   // a patch in JSON, alone or with a summary (#95)
+  // #95: {"edit", "bash"}; #96: {"read": "<path>", "limit": 50} (a tool name first, its arguments after)
+  return keys.some(k => PLAN_KEYS.has(k)) || (keys.length > 0 && PI_TOOLS.has(keys[0]));
 }
 
 export function options(env = process.env) {
