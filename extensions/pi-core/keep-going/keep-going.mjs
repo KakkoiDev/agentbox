@@ -88,7 +88,7 @@ export const PROFILES = [
   { id: "flint", match: model => /^flint(?::|-|$)/i.test(model ?? ""), rules: ["terse", "budget", "ship", "local", "spec"],
     turnSeconds: 300, draftAfter: 6 },
   // 2026-12-09: LFM2.5 (Liquid AI): the compact prompt above in place of pi's preamble
-  { id: "lfm", match: model => /^lfm/i.test(model ?? ""), rules: [], compact: true, emptyIsCall: true },
+  { id: "lfm", match: model => /^lfm/i.test(model ?? ""), rules: [], compact: true, emptyIsCall: true, callsInThinking: true },
 ];
 
 // 2026-12-09 (LFM2.5-8B-A1B, Liquid AI): under pi's coding prompt it wrote its tool calls as JSON text in the agent-terminal
@@ -116,6 +116,82 @@ export const TEXT_CALL_NUDGE = "Your last reply was a tool call or a plan writte
 const PI_TOOLS = new Set(["read", "bash", "edit", "write", "grep", "find", "ls"]);
 const PLAN_KEYS = new Set(["commands", "keystrokes", "analysis", "plan", "tool", "tool_name", "arguments"]);
 
+// LFM's native call list, `[name(key=value, ...), ...]` with Python literals (strings in ' " or triple quotes, numbers,
+// True/False/None, lists, dicts). Keyword arguments only. Returns [{name, arguments}] or null when it is not exactly that.
+export function parsePythonicCalls(src) {
+  const s = String(src ?? ""); let i = 0;
+  const ws = () => { while (i < s.length && /\s/.test(s[i])) i++; };
+  const fail = () => { throw 0; };
+  const eat = ch => { ws(); if (s[i] !== ch) fail(); i++; };
+  const ident = () => { ws(); const m = /^[A-Za-z_][A-Za-z0-9_]*/.exec(s.slice(i)); if (!m) fail(); i += m[0].length; return m[0]; };
+  const ESC = { n: "\n", t: "\t", r: "\r", "\\": "\\", "'": "'", '"': '"', "0": "\0", b: "\b", f: "\f" };
+  const str = () => {
+    const q = s.startsWith("'''", i) || s.startsWith('"""', i) ? s.slice(i, i + 3) : s[i]; i += q.length; let out = "";
+    for (;;) {
+      if (i >= s.length) fail();
+      if (s.startsWith(q, i)) { i += q.length; return out; }
+      const c = s[i++];
+      if (c !== "\\") { if (c === "\n" && q.length === 1) fail(); out += c; continue; }
+      const e = s[i++];
+      if (e === "u" || e === "x") {
+        const n = e === "u" ? 4 : 2, h = s.slice(i, i + n);
+        if (h.length !== n || !/^[0-9a-fA-F]+$/.test(h)) fail();
+        out += String.fromCharCode(parseInt(h, 16)); i += n;
+      } else if (e === "\n") { /* line continuation */ }
+      else out += e in ESC ? ESC[e] : "\\" + e;
+    }
+  };
+  const value = () => {
+    ws(); const c = s[i];
+    if (c === "'" || c === '"') return str();
+    if (c === "[" || c === "(") {
+      const close = c === "[" ? "]" : ")"; i++; const a = []; ws();
+      while (s[i] !== close) { a.push(value()); ws(); if (s[i] === ",") { i++; ws(); } else if (s[i] !== close) fail(); }
+      i++; return a;
+    }
+    if (c === "{") {
+      i++; const o = {}; ws();
+      while (s[i] !== "}") {
+        const k = value(); if (typeof k !== "string") fail(); eat(":"); o[k] = value(); ws();
+        if (s[i] === ",") { i++; ws(); } else if (s[i] !== "}") fail();
+      }
+      i++; return o;
+    }
+    const m = /^-?\d+(\.\d+)?([eE][-+]?\d+)?/.exec(s.slice(i)); if (m) { i += m[0].length; return Number(m[0]); }
+    const w = ident(); if (w === "True") return true; if (w === "False") return false; if (w === "None") return null; fail();
+  };
+  try {
+    eat("["); const calls = []; ws();
+    while (s[i] !== "]") {
+      const name = ident(); eat("("); const args = {}; ws();
+      while (s[i] !== ")") { const k = ident(); eat("="); args[k] = value(); ws(); if (s[i] === ",") { i++; ws(); } else if (s[i] !== ")") fail(); }
+      i++; calls.push({ name, arguments: args }); ws();
+      if (s[i] === ",") { i++; ws(); } else if (s[i] !== "]") fail();
+    }
+    i++; ws(); if (i !== s.length || !calls.length) fail();
+    return calls;
+  } catch { return null; }
+}
+
+const CALL_IN_THINKING = /<\|tool_call_start\|>([\s\S]*?)<\|tool_call_end\|>\s*$/;
+// An assistant message with no call and no text whose thinking ends with a complete native call of a known tool: the
+// engine (Ollama with LFM, #95) left the call in the thinking field. Returns the repaired message, or null.
+export function callFromThinking(message, tools = PI_TOOLS) {
+  const parts = Array.isArray(message?.content) ? message.content : [];
+  if (message?.role !== "assistant" || parts.some(c => c?.type === "toolCall")) return null;
+  if (parts.some(c => c?.type === "text" && String(c.text ?? "").trim())) return null;
+  const ti = parts.findIndex(c => c?.type === "thinking" && CALL_IN_THINKING.test(c.thinking ?? ""));
+  if (ti < 0) return null;
+  const m = CALL_IN_THINKING.exec(parts[ti].thinking);
+  const calls = parsePythonicCalls(m[1]);
+  if (!calls || !calls.every(c => tools.has(c.name))) return null;
+  const stamp = Date.now().toString(36);
+  const content = parts.map((c, k) => k === ti ? { ...c, thinking: c.thinking.slice(0, m.index).trimEnd() } : c)
+    .filter(c => !(c?.type === "text" && !String(c.text ?? "").trim()));
+  calls.forEach((c, k) => content.push({ type: "toolCall", id: `kg_${stamp}_${k}`, name: c.name, arguments: c.arguments }));
+  return { ...message, content, stopReason: "toolUse" };
+}
+
 export function textCall(text, emptyToo = true) {
   let t = String(text ?? "").trim();
   if (!t) return emptyToo;
@@ -125,9 +201,11 @@ export function textCall(text, emptyToo = true) {
   if (fence) t = fence[1];
   if (!t.startsWith("{")) return false;
   let d;
-  try { d = JSON.parse(t); } catch { return /^\{\s*"(commands|keystrokes|analysis|plan|read|bash|edit|write)"\s*:/.test(t); }
+  // broken JSON that opens with a tool or plan key: {"edit": [..., or {"edit", "path": ... (#95)
+  try { d = JSON.parse(t); } catch { return /^\{\s*"(commands|keystrokes|analysis|plan|diff|read|bash|edit|write|grep|find|ls)"\s*[:,]/.test(t); }
   if (!d || typeof d !== "object" || Array.isArray(d)) return false;
   const keys = Object.keys(d);
+  if (emptyToo && keys.length === 1 && (keys[0] === "diff" || keys[0] === "patch")) return true;   // a patch in JSON (#95)
   return keys.some(k => PLAN_KEYS.has(k)) || (keys.length > 0 && keys.every(k => PI_TOOLS.has(k)));   // #95: {"edit", "bash"}
 }
 
@@ -231,6 +309,12 @@ export function installKeepGoing(pi, base = options(), { now = () => Date.now() 
   });
   pi.on("message_end", event => {
     if (event?.message?.role !== "assistant") return;
+    const repaired = profile?.callsInThinking ? callFromThinking(event.message) : null;
+    if (repaired) {
+      traceDecision("keep-going", "call_from_thinking", { calls: repaired.content.filter(c => c.type === "toolCall").map(c => c.name) });
+      lastStop = "toolUse"; lastText = ""; lastCalled = true; lastThinking = "";
+      return { message: repaired };
+    }
     lastStop = event.message.stopReason ?? null;
     const parts = event.message.content || [];
     lastText = parts.filter(c => c?.type === "text").map(c => c.text || "").join("\n");

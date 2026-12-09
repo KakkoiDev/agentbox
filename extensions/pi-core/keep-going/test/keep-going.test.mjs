@@ -203,7 +203,7 @@ test("bash commands that write files count as writing", () => {
 
 // 2026-12-09 (LFM2.5-8B-A1B): under pi's coding prompt it wrote its tool calls as JSON text ({"commands": [{"keystrokes": ...}]},
 // {"analysis": ...}, {"edit": {...}}) and pi ended the task on it: 0 of 20 agent tasks.
-import { compactPrompt, textCall, TEXT_CALL_NUDGE } from "../keep-going.mjs";
+import { compactPrompt, textCall, parsePythonicCalls, TEXT_CALL_NUDGE } from "../keep-going.mjs";
 
 const PI_PROMPT = "You are an expert coding assistant operating inside pi, a coding agent harness. You help users.\n\n<tools>\n- read: Read\n</tools>\n\n<rules>\n- Use bash\n</rules>\n\n<docs>\nPi documentation\n</docs>\n\n<cwd>\n/w/task one\n</cwd>\n\nmini's rules: answer in the asker's language.";
 
@@ -293,4 +293,56 @@ test("several calls in one JSON object, and (for LFM) a bare diff, are calls wri
   assert.equal(textCall(diff, false), false);   // other models: a diff can be the answer the person asked for
   assert.equal(textCall('{"summary": "done", "changes_made": ["x"]}'), false);   // a final summary in JSON is an answer
   assert.equal(textCall("I changed words.py:\n```diff\n-a\n+b\n```\nTests pass."), false);
+});
+
+// 2026-12-09 #95: 9 of LFM's "empty" replies on Ollama were native calls Ollama left in the thinking field
+// (" <|tool_call_start|>[read(path='.../inventory.py')]<|tool_call_end|>"), so pi saw no call and the retries got the
+// same. The model made the call correctly; the engine misplaced it. keep-going moves it back into a tool call.
+test("parsePythonicCalls reads LFM's native call list", () => {
+  assert.deepEqual(parsePythonicCalls("[read(path='/w/a.py', limit=10, offset=1)]"),
+    [{ name: "read", arguments: { path: "/w/a.py", limit: 10, offset: 1 } }]);
+  assert.deepEqual(parsePythonicCalls(`[bash(command="python3 -m pytest -q"), edit(path='a.py', edits=[{'oldText': 'x\\n', 'newText': "it's"}])]`),
+    [{ name: "bash", arguments: { command: "python3 -m pytest -q" } },
+     { name: "edit", arguments: { path: "a.py", edits: [{ oldText: "x\n", newText: "it's" }] } }]);
+  assert.deepEqual(parsePythonicCalls("[write(path='a', content='''two\nlines''', force=True, n=None, f=-1.5)]"),
+    [{ name: "write", arguments: { path: "a", content: "two\nlines", force: true, n: null, f: -1.5 } }]);
+  assert.equal(parsePythonicCalls("[read(path='a'"), null);           // cut off
+  assert.equal(parsePythonicCalls("[read('a')]"), null);              // positional: not a valid call
+  assert.equal(parsePythonicCalls("not a call"), null);
+});
+
+test("LFM: a native call left in the thinking field becomes a real tool call", () => {
+  const pi = fakePi(); installKeepGoing(pi, options({}));
+  pi.fire("before_agent_start", { systemPrompt: "base" }, ctx("lfm2.5:8b-a1b"));
+  const msg = { role: "assistant", stopReason: "stop", content: [
+    { type: "thinking", thinking: "Let me read it. <|tool_call_start|>[read(path='/w/inventory.py')]<|tool_call_end|>" },
+    { type: "text", text: "" }] };
+  const r = pi.fire("message_end", { message: msg });
+  assert.equal(r.message.stopReason, "toolUse");
+  const calls = r.message.content.filter(c => c.type === "toolCall");
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].name, "read"); assert.deepEqual(calls[0].arguments, { path: "/w/inventory.py" });
+  assert.ok(calls[0].id);
+  assert.equal(r.message.content.find(c => c.type === "thinking").thinking, "Let me read it.");
+  // it counts as a call: nothing to retry
+  assert.equal(pi.fire("agent_before_settle", { outcome: "completed" }), undefined);
+});
+
+test("left alone: a call in thinking when the reply has text or a call, unknown tools, other models, malformed calls", () => {
+  const think = { type: "thinking", thinking: "<|tool_call_start|>[read(path='a')]<|tool_call_end|>" };
+  const lfm = () => { const pi = fakePi(); installKeepGoing(pi, options({})); pi.fire("before_agent_start", { systemPrompt: "b" }, ctx("lfm2.5:8b-a1b")); return pi; };
+  assert.equal(lfm().fire("message_end", { message: { role: "assistant", stopReason: "stop", content: [think, { type: "text", text: "Done." }] } }), undefined);
+  assert.equal(lfm().fire("message_end", { message: { role: "assistant", stopReason: "stop", content: [
+    { type: "thinking", thinking: "<|tool_call_start|>[rm_rf(path='/')]<|tool_call_end|>" }] } }), undefined);
+  assert.equal(lfm().fire("message_end", { message: { role: "assistant", stopReason: "stop", content: [
+    { type: "thinking", thinking: "<|tool_call_start|>[read(path='a'<|tool_call_end|>" }] } }), undefined);
+  const pi = fakePi(); installKeepGoing(pi, options({})); pi.fire("before_agent_start", { systemPrompt: "b" }, ctx("gpt-oss:20b"));
+  assert.equal(pi.fire("message_end", { message: { role: "assistant", stopReason: "stop", content: [think] } }), undefined);
+});
+
+// #95 endings the detector still missed: a diff wrapped in JSON, and broken JSON that opens with a tool name.
+test("JSON {diff: ...} and broken JSON opening with a tool name are calls written as text", () => {
+  assert.equal(textCall('{\n  "diff": "--- a/s.py\\n+++ b/s.py\\n@@ -1 +1 @@\\n-a\\n+b"\n}', true), true);
+  assert.equal(textCall('{\n  "edit",\n  "path": "o.py",\n  "oldText=\'x\'"}'), true);
+  assert.equal(textCall('{\n  "edit": [\n    {\n      "newText": "a\\q"'), true);
 });
