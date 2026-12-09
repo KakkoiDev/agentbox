@@ -64,3 +64,21 @@ test("forgiving arguments: file_path/file for path, numbers as strings, text/con
   assert.deepEqual(prepare("insert_lines", { file: "a.py", after_line: "0", content: "x" }), { path: "a.py", after: 0, new_text: "x" });
   assert.deepEqual(prepare("view_file", { path: "a.py", start_line: 1, end_line: "9" }), { path: "a.py", start: 1, end: 9 });
 });
+
+// #99: 13 LFM commands failed with "Operation not permitted" or "No such file" after it cd'd out of the task folder (to
+// the folder above it); the error never said where the task folder is.
+test("a failed bash command that cd'd out of the task folder is told where the task folder is", () => {
+  const pi = fakePi(); installSmallTools(pi, options({ AGENTBOX_LT: LT }));
+  pi.fire("before_agent_start", {}, ctx("lfm2.5:8b-a1b", "/r/task/workspace"));
+  const ev = cmd => ({ toolName: "bash", isError: true, input: { command: cmd }, content: [{ type: "text", text: "PermissionError" }] });
+  const r = pi.fire("tool_result", ev("cd /r/task && python3 -c 'import cache'"), ctx("lfm2.5:8b-a1b", "/r/task/workspace"));
+  assert.match(r.content.at(-1).text, /task folder is \/r\/task\/workspace/);
+  // inside the folder, a relative cd, or a command that worked: nothing added
+  assert.equal(pi.fire("tool_result", ev("cd /r/task/workspace/pkg && ls"), ctx("lfm2.5:8b-a1b", "/r/task/workspace")), undefined);
+  assert.equal(pi.fire("tool_result", ev("cd pkg && ls"), ctx("lfm2.5:8b-a1b", "/r/task/workspace")), undefined);
+  assert.equal(pi.fire("tool_result", { ...ev("cd /r && ls"), isError: false }, ctx("lfm2.5:8b-a1b", "/r/task/workspace")), undefined);
+  // models without the small tools: nothing added
+  const other = fakePi(); installSmallTools(other, options({ AGENTBOX_LT: LT }));
+  other.fire("before_agent_start", {}, ctx("gpt-oss:20b", "/r/task/workspace"));
+  assert.equal(other.fire("tool_result", ev("cd /r && ls"), ctx("gpt-oss:20b", "/r/task/workspace")), undefined);
+});

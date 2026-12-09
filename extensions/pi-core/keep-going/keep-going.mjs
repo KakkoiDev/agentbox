@@ -244,6 +244,26 @@ export function callsFromJson(text, tools = PI_TOOLS) {
   return calls;
 }
 
+// #99: tool names LFM made up, each plainly one of its tools (sent there only when the model has that tool and not the name)
+export const TOOL_ALIASES = {
+  edit_lines: "replace_lines", fix_lines: "replace_lines", edit_file: "replace_lines", replace: "replace_lines",
+  read_file: "view_file", view: "view_file", cat: "view_file", open_file: "view_file",
+  find_lines: "find_text", grep: "find_text", search: "find_text", find: "find_text",
+  write_file: "create_file", add_lines: "insert_lines", test: "run_tests", run_test: "run_tests",
+};
+function renameCalls(message, tools) {
+  const parts = Array.isArray(message?.content) ? message.content : [];
+  let changed = false;
+  const content = parts.map(c => {
+    if (c?.type !== "toolCall" || tools.has(c.name)) return c;
+    const to = TOOL_ALIASES[c.name];
+    if (!to || !tools.has(to)) return c;
+    changed = true;
+    return { ...c, name: to };
+  });
+  return changed ? { ...message, content, renamed: true } : null;
+}
+
 // an assistant reply that is only a JSON command list (no tool call) -> the same reply with those calls in place of the text
 function jsonToCalls(message, tools) {
   const parts = Array.isArray(message?.content) ? message.content : [];
@@ -379,11 +399,12 @@ export function installKeepGoing(pi, base = options(), { now = () => Date.now() 
     if (event?.message?.role !== "assistant") return;
     const active = activeTools();
     const repaired = (profile?.callsInThinking ? callFromThinking(event.message, active ?? PI_TOOLS) : null) ??
-      (profile?.jsonCommands ? jsonToCalls(event.message, active ?? PI_TOOLS) : null);
+      (profile?.jsonCommands ? jsonToCalls(event.message, active ?? PI_TOOLS) : null) ??
+      (profile?.jsonCommands && active ? renameCalls(event.message, active) : null);
     if (repaired) {
-      traceDecision("keep-going", repaired.fromJson ? "calls_from_json" : "call_from_thinking", { calls: repaired.content.filter(c => c.type === "toolCall").map(c => c.name) });
+      traceDecision("keep-going", repaired.fromJson ? "calls_from_json" : repaired.renamed ? "renamed_calls" : "call_from_thinking", { calls: repaired.content.filter(c => c.type === "toolCall").map(c => c.name) });
       lastStop = "toolUse"; lastText = ""; lastCalled = true; lastThinking = "";
-      const { fromJson, ...message } = repaired;
+      const { fromJson, renamed, ...message } = repaired;
       return { message };
     }
     lastStop = event.message.stopReason ?? null;

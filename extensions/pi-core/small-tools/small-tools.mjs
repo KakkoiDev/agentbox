@@ -1,3 +1,4 @@
+import { resolve, isAbsolute, sep } from "node:path";
 // small-tools: file tools for small models, run by the `lt` CLI (tools/lt). Edits go by line number from view_file, so
 // the model never quotes old text exactly. agentbench #95-#96: 231 of LFM2.5-8B-A1B's 288 calls to pi's edit tool
 // failed (100 wrong argument shape, 81 old text not found). For the models in SMALL (LFM), these tools plus bash
@@ -86,10 +87,21 @@ export function installSmallTools(pi, opts = options()) {
       },
     });
   }
+  let on = false;
   pi.on("before_agent_start", (_event, ctx) => {
     const id = String(ctx?.model?.id ?? "");
+    on = false;
     if (!existsSync(opts.lt)) return undefined;
-    if (opts.mode === "on" || (opts.mode === "auto" && SMALL.some(r => r.test(id)))) pi.setActiveTools([...TOOL_NAMES, "bash"]);
+    if (opts.mode === "on" || (opts.mode === "auto" && SMALL.some(r => r.test(id)))) { pi.setActiveTools([...TOOL_NAMES, "bash"]); on = true; }
     return undefined;
+  });
+  // #99: LFM cd'd to the folder above the task folder; the sandbox said "Operation not permitted" and nothing more
+  pi.on("tool_result", (event, ctx) => {
+    if (!on || event?.toolName !== "bash" || !event.isError || !ctx?.cwd) return undefined;
+    const root = resolve(ctx.cwd);
+    const out = [...String(event?.input?.command ?? "").matchAll(/(?:^|[;&|]\s*)cd\s+("[^"]+"|'[^']+'|[^\s;&|]+)/g)]
+      .map(m => m[1].replace(/^["']|["']$/g, "")).filter(d => isAbsolute(d) && !(resolve(d) + sep).startsWith(root + sep));
+    if (!out.length) return undefined;
+    return { content: [...(event.content || []), { type: "text", text: `\n(This command cd'd to ${out[0]}, outside the task folder. The task folder is ${root}: run commands there, with paths relative to it.)` }] };
   });
 }

@@ -438,3 +438,17 @@ test("the text-call note names the tools the model has", () => {
   const kept = pi.fire("context", { messages: [{ role: "user", content: "t" }, { role: "custom", customType: "keep-going", content: note.content }] });
   assert.equal(kept.messages.length, 1);
 });
+
+// #99: 25 LFM calls named tools it does not have (edit_lines 16, read_file, edit_file, fix_lines, find_lines, grep,
+// find); each came back "tool not found". A name that plainly means one of its tools is sent to that tool.
+test("LFM: a made-up tool name that means one of its tools is sent to that tool", () => {
+  const pi = fakePi(); pi.getActiveTools = () => ["view_file", "replace_lines", "find_text", "bash"];
+  installKeepGoing(pi, options({}));
+  pi.fire("before_agent_start", { systemPrompt: "base" }, ctx("lfm2.5:8b-a1b"));
+  const call = (name, id = "c1") => ({ type: "toolCall", id, name, arguments: { path: "a.py" } });
+  const r = pi.fire("message_end", { message: { role: "assistant", stopReason: "toolUse", content: [call("edit_lines"), call("read_file", "c2"), call("grep", "c3"), call("view_file", "c4")] } });
+  assert.deepEqual(r.message.content.map(c => c.name), ["replace_lines", "view_file", "find_text", "view_file"]);
+  assert.deepEqual(r.message.content.map(c => c.id), ["c1", "c2", "c3", "c4"]);
+  // known names or names with no clear meaning: unchanged
+  assert.equal(pi.fire("message_end", { message: { role: "assistant", stopReason: "toolUse", content: [call("view_file"), call("summary", "c2")] } }), undefined);
+});
