@@ -452,3 +452,36 @@ test("LFM: a made-up tool name that means one of its tools is sent to that tool"
   // known names or names with no clear meaning: unchanged
   assert.equal(pi.fire("message_end", { message: { role: "assistant", stopReason: "toolUse", content: [call("view_file"), call("summary", "c2")] } }), undefined);
 });
+
+// 2026-12-10 #100: 14 of 20 LFM tasks ended with no passing test run after the last change (thread-safe-metrics: one
+// write, then "now thread-safe", visible tests failing). LFM gets a note to run the tests before it finishes (3 at most).
+test("LFM: finishing with changes no passing test run has checked gets a run-the-tests note", async () => {
+  const { VERIFY_NUDGE } = await import("../keep-going.mjs");
+  const lfm = () => { const pi = fakePi(); pi.getActiveTools = () => ["view_file", "replace_lines", "run_tests", "bash"];
+    installKeepGoing(pi, options({})); pi.fire("before_agent_start", { systemPrompt: "b" }, ctx("lfm2.5:8b-a1b")); return pi; };
+  const done = pi => { pi.fire("message_end", { message: { role: "assistant", stopReason: "stop", content: [{ type: "text", text: "Done." }] } }); return settle(pi); };
+  let pi = lfm();
+  pi.fire("tool_result", { toolName: "replace_lines", isError: false, input: {} });
+  let r = done(pi);
+  assert.equal(r.continue, true); assert.match(r.entries.at(-1).content, /run_tests/);
+  assert.ok(r.entries.at(-1).content.startsWith(VERIFY_NUDGE.slice(0, 30)));
+  // a passing run after the change: it may finish
+  pi.fire("tool_result", { toolName: "run_tests", isError: false, input: {} });
+  assert.equal(done(pi), undefined);
+  // a bash test run counts too; a failing one does not
+  pi = lfm();
+  pi.fire("tool_result", { toolName: "create_file", isError: false, input: {} });
+  pi.fire("tool_result", { toolName: "bash", isError: true, input: { command: "python3 -m unittest -v" } });
+  assert.equal(done(pi).continue, true);
+  pi.fire("tool_result", { toolName: "bash", isError: false, input: { command: "cd /w && python3 -m pytest -q" } });
+  assert.equal(done(pi), undefined);
+  // nothing changed: nothing to check; at most 3 notes
+  assert.equal(done(lfm()), undefined);
+  pi = lfm(); pi.fire("tool_result", { toolName: "replace_lines", isError: false, input: {} });
+  for (let i = 0; i < 3; i++) assert.equal(done(pi).continue, true);
+  assert.equal(done(pi), undefined);
+  // other models: unchanged
+  const other = fakePi(); installKeepGoing(other, options({})); other.fire("before_agent_start", { systemPrompt: "b" }, ctx("gpt-oss:20b"));
+  other.fire("tool_result", { toolName: "write", isError: false, input: {} });
+  assert.equal(done(other), undefined);
+});

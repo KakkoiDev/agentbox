@@ -88,7 +88,7 @@ export const PROFILES = [
   { id: "flint", match: model => /^flint(?::|-|$)/i.test(model ?? ""), rules: ["terse", "budget", "ship", "local", "spec"],
     turnSeconds: 300, draftAfter: 6 },
   // 2026-12-09: LFM2.5 (Liquid AI): the compact prompt above in place of pi's preamble
-  { id: "lfm", match: model => /^lfm/i.test(model ?? ""), rules: [], compact: true, emptyIsCall: true, callsInThinking: true, jsonCommands: true },
+  { id: "lfm", match: model => /^lfm/i.test(model ?? ""), rules: [], compact: true, emptyIsCall: true, callsInThinking: true, jsonCommands: true, verify: true },
 ];
 
 // 2026-12-09 (LFM2.5-8B-A1B, Liquid AI): under pi's coding prompt it wrote its tool calls as JSON text in the agent-terminal
@@ -326,6 +326,13 @@ export function tuned(model, opts) {
 }
 
 // 2026-12-08: Flint writes files with bash (cat > f <<EOF, tee, sed -i), which the draft note did not count as writing.
+// 2026-12-10 #100: 14 of 20 LFM tasks ended with changes no passing test run had checked (often one write, then "done").
+export const VERIFY_NUDGE = "You changed files and have not run the tests since, or they failed. Run the tests now; " +
+  "finish only when they pass (fix what fails first).";
+const verifyNote = tools => tools?.has("run_tests") ? VERIFY_NUDGE.replace("Run the tests now", "Run the tests now with run_tests") : VERIFY_NUDGE;
+const TEST_RUN = /\b(unittest|pytest|py\.test)\b|\b(npm|yarn|pnpm|go|cargo)\s+test\b/;
+const WRITE_TOOLS = new Set(["write", "edit", "replace_lines", "insert_lines", "create_file"]);
+const VERIFY_NUDGES = 3;
 export const BASH_WRITE = /(^|[^0-9&>])>>?\s*(?!&|\/dev\/)[^\s|&;]|\btee\b|\bsed\s+(-\w*\s+)*-i|\b(cp|mv|touch|mkdir|patch)\s|\bopen\([^)]*['"][wa]/;
 
 export function rulesFor(model, opts = options()) {
@@ -341,7 +348,7 @@ import { traceDecision } from "../../../lib/trace.mjs";
 
 export function installKeepGoing(pi, base = options(), { now = () => Date.now() } = {}) {
   let opts = base;
-  let lastText = "", lastCalled = false, profile = null, retries = 0, broken = 0, lastError = "";
+  let lastText = "", lastCalled = false, profile = null, retries = 0, broken = 0, lastError = "", unchecked = false, verifies = 0;
   let lastStop = null, lastThinking = "", nudges = 0, calls = 0, wrote = false, drafts = 0;
   let turnStart = null, acting = false, streamed = "", cut = false, resending = false, savedLevel = null;
   const restoreLevel = () => {
@@ -353,7 +360,7 @@ export function installKeepGoing(pi, base = options(), { now = () => Date.now() 
   pi.on("agent_start", () => { lastStop = null; });
   pi.on("before_agent_start", (event, ctx) => {
     if (resending) resending = false;   // keep-going's own follow-up: the same task, same counts
-    else { nudges = 0; calls = 0; wrote = false; drafts = 0; retries = 0; broken = 0; restoreLevel(); }
+    else { nudges = 0; calls = 0; wrote = false; drafts = 0; retries = 0; broken = 0; unchecked = false; verifies = 0; restoreLevel(); }
     opts = tuned(modelId(ctx), base);
     profile = PROFILES.find(p => p.match(modelId(ctx)));
     const rules = rulesFor(modelId(ctx), opts);
@@ -418,6 +425,9 @@ export function installKeepGoing(pi, base = options(), { now = () => Date.now() 
     calls++;
     restoreLevel();   // it acted: the thinking level it had before a turn-time cut
     if ((event?.toolName === "write" || event?.toolName === "edit") && !event.isError) wrote = true;
+    const cmd = String(event?.input?.command ?? "");
+    if (event?.toolName === "run_tests" || (event?.toolName === "bash" && TEST_RUN.test(cmd))) { if (!event.isError) unchecked = false; }
+    else if ((WRITE_TOOLS.has(event?.toolName) && !event.isError) || (event?.toolName === "bash" && BASH_WRITE.test(cmd))) unchecked = true;
     if (event?.toolName === "bash" && !event.isError && BASH_WRITE.test(String(event?.input?.command ?? ""))) wrote = true;
     if (wrote || !opts.draftAfter || drafts >= 2 || calls < opts.draftAfter * (drafts + 1)) return undefined;
     drafts++;
@@ -452,6 +462,12 @@ export function installKeepGoing(pi, base = options(), { now = () => Date.now() 
       retries++; lastStop = null;
       traceDecision("keep-going", "text_call_retry", { retries, text: lastText.slice(0, 200) });
       return { entries: [...(event.entries || []), { type: "custom_message", customType: "keep-going", content: textCallNudge(activeTools() && [...activeTools()]), display: true }], continue: true };
+    }
+    if (profile?.verify && lastStop === "stop" && unchecked && verifies < VERIFY_NUDGES) {
+      verifies++; lastStop = null;
+      const content = verifyNote(activeTools());
+      traceDecision("keep-going", "verify_nudge", { verifies });
+      return { entries: [...(event.entries || []), { type: "custom_message", customType: "keep-going", content, display: true }], continue: true };
     }
     if (lastStop !== "length" || nudges >= opts.maxNudges) return undefined;
     nudges++; lastStop = null;
