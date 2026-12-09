@@ -119,6 +119,8 @@ const PLAN_KEYS = new Set(["commands", "keystrokes", "analysis", "plan", "tool",
 export function textCall(text, emptyToo = true) {
   let t = String(text ?? "").trim();
   if (!t) return emptyToo;
+  // the whole reply is a patch (```diff or ---/+++ headers): the change was written out, not made (LFM, #95)
+  if (emptyToo && /^(```(diff|patch)\s*\n)?(--- \S+\n\+\+\+ \S+|diff --git )/.test(t)) return true;
   const fence = t.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/);
   if (fence) t = fence[1];
   if (!t.startsWith("{")) return false;
@@ -126,7 +128,7 @@ export function textCall(text, emptyToo = true) {
   try { d = JSON.parse(t); } catch { return /^\{\s*"(commands|keystrokes|analysis|plan|read|bash|edit|write)"\s*:/.test(t); }
   if (!d || typeof d !== "object" || Array.isArray(d)) return false;
   const keys = Object.keys(d);
-  return keys.some(k => PLAN_KEYS.has(k)) || (keys.length === 1 && PI_TOOLS.has(keys[0]));
+  return keys.some(k => PLAN_KEYS.has(k)) || (keys.length > 0 && keys.every(k => PI_TOOLS.has(k)));   // #95: {"edit", "bash"}
 }
 
 export function options(env = process.env) {

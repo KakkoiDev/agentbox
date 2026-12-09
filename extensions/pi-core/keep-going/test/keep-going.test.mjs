@@ -283,3 +283,14 @@ test("other models: an empty reply stays in the context; a JSON call written as 
   const json = { role: "assistant", content: [{ type: "text", text: '{"read": {"path": "a"}}' }] };
   assert.deepEqual(pi.fire("context", { messages: [task, empty, json] }).messages, [task, empty]);
 });
+
+// 2026-12-09 #95 (LFM on Ollama with the compact prompt): refactor-dates ended on {"edit": {...}, "bash": {...}} (two calls
+// in one object) and perf-top-words on a bare ```diff of the change it meant to make; neither was asked again.
+test("several calls in one JSON object, and (for LFM) a bare diff, are calls written as text", () => {
+  assert.equal(textCall('{"edit": {"path": "report.py", "edits": []}, "bash": {"command": "python3 -m unittest"}}'), true);
+  const diff = "\n\n```diff\n--- a/words.py\n+++ b/words.py\n@@ -13,3 +13,2 @@\n-old\n+new\n```";
+  assert.equal(textCall(diff, true), true);
+  assert.equal(textCall(diff, false), false);   // other models: a diff can be the answer the person asked for
+  assert.equal(textCall('{"summary": "done", "changes_made": ["x"]}'), false);   // a final summary in JSON is an answer
+  assert.equal(textCall("I changed words.py:\n```diff\n-a\n+b\n```\nTests pass."), false);
+});
