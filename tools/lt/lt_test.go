@@ -215,3 +215,18 @@ func TestReplaceWithTheSameLinesSaysNothingChanged(t *testing.T) {
 		t.Fatalf("code %d %q", code, out)
 	}
 }
+
+// ladder-3m discount-rules: LFM asked for lines 8-20 of a 15-line file three times and was refused each time. A range
+// that starts inside the file and runs past its end is cut to the last line, and the reply says so.
+func TestReplacePastTheEndIsCutToTheLastLine(t *testing.T) {
+	root := setup(t, map[string]string{"p.py": "a = 1\nb = 2\nc = 3\n"})
+	out, code := run(t, root, "b = 20\n", "replace", "p.py", "2", "9")
+	got, _ := os.ReadFile(filepath.Join(root, "p.py"))
+	if code != 0 || string(got) != "a = 1\nb = 20\n" || !strings.Contains(out, "(p.py has 3 lines: replaced lines 2-3)") {
+		t.Fatalf("code %d %q file %q", code, out, got)
+	}
+	// a start past the end is still an error
+	if _, code := run(t, root, "x\n", "replace", "p.py", "5", "9"); code == 0 {
+		t.Fatal("start past the end accepted")
+	}
+}

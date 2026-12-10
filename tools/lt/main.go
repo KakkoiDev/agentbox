@@ -92,6 +92,11 @@ func Run(root string, args []string, stdin io.Reader, out io.Writer) (code int) 
 		p := inside(root, rest[0], out, false)
 		lines := readLines(root, p)
 		start, end := num(rest[1], "START"), num(rest[2], "END")
+		if start >= 1 && start <= len(lines) && end > len(lines) {
+			// ladder-3m: "lines 8-20" of a 15-line file meant "to the end"
+			fmt.Fprintf(out, "(%s has %d lines: replaced lines %d-%d)\n", rel(root, p), len(lines), start, len(lines))
+			end = len(lines)
+		}
 		if start < 1 || end < start || end > len(lines) {
 			fail("lines %d-%d do not exist: %s has %d lines (use start <= end, both between 1 and %d)", start, end, rel(root, p), len(lines), len(lines))
 		}
