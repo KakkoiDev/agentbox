@@ -239,3 +239,48 @@ test("step-4 run (write-greet): docstrings the model reads are pinned in the not
   const r = pi.fire("tool_result", { toolCallId: "t", toolName: "run_tests", content: [{ type: "text", text: OK }] }, ctx);
   assert.match(r.content.at(-1).text, /The tests may not check everything: before you finish, check the code against each SPEC line/);
 });
+
+const pinCart = (pi) => pi.fire("tool_result", { toolCallId: "v", toolName: "view_file", content: [{ type: "text",
+  text: 'cart.py: 4 lines\n1| class Cart:\n2|     def with_coupon(self, percent):\n3|         """Total after a percent discount, rounded down to a whole cent."""\n4|         return 0' }] }, ctx);
+
+test("step-7 run (cart-two-bugs: 'Our changes satisfy both', checked in its head): passing tests do not end the task until each SPEC is probed with a real call", () => {
+  const pi = fakePi(); installStepCards(pi, options({ AGENTBOX_CARDS: "step" }));
+  pinCart(pi);
+  pi.fire("tool_result", { toolCallId: "t", toolName: "run_tests", content: [{ type: "text", text: OK }] }, ctx);
+  pi.fire("message_end", { message: { role: "assistant", stopReason: "stop", content: [{ type: "text", text: "Fixed. The tests pass." }] } }, ctx);
+  const r = pi.fire("agent_before_settle", { outcome: "completed", entries: [] }, ctx);
+  assert.equal(r?.continue, true);
+  const msg = r.entries.at(-1).content;
+  assert.match(msg, /with_coupon \(Total after a percent discount, rounded down to a whole cent\.\)/);
+  assert.match(msg, /python3 -c/);
+  assert.match(msg, /from cart import/);
+  // a probe naming the function marks it checked; then the answer is accepted
+  pi.fire("tool_result", { toolCallId: "b", toolName: "bash", input: { command: "python3 -c \"from cart import Cart; c=Cart(); print(c.with_coupon(10))\"" }, content: [{ type: "text", text: "807" }] }, ctx);
+  pi.fire("message_end", { message: { role: "assistant", stopReason: "stop", content: [{ type: "text", text: "Done." }] } }, ctx);
+  assert.equal(pi.fire("agent_before_settle", { outcome: "completed", entries: [] }, ctx), undefined);
+});
+
+test("step-7 run: a probe's printed value is compared with the expectation: MATCH or DIFFERENT", async () => {
+  const pi = fakePi(); installStepCards(pi, options({ AGENTBOX_CARDS: "step" }));
+  let r = await pi.tools.step.execute("s", { hypothesis: "rounds the total down", expect: "897 * 90 // 100 = 807", tool: "bash", args: { command: "python3 -c 'print(1)'" } }, undefined, undefined, tctx({ bash: "808\n" }));
+  assert.match(r.content.at(-1).text, /DIFFERENT: the output is 808; you expected 807/);
+  assert.match(notebookText(pi.state), /\(refuted\) rounds the total down -> bash printed 808, expected 807/);
+  r = await pi.tools.step.execute("s2", { hypothesis: "h", expect: "807", tool: "bash", args: { command: "x" } }, undefined, undefined, tctx({ bash: "807\n" }));
+  assert.match(r.content.at(-1).text, /MATCH: as you expected/);
+});
+
+test("the probe nudge stops after three, and never fires without SPEC lines", () => {
+  const pi = fakePi(); installStepCards(pi, options({ AGENTBOX_CARDS: "step" }));
+  pi.fire("tool_result", { toolCallId: "t", toolName: "run_tests", content: [{ type: "text", text: OK }] }, ctx);
+  pi.fire("message_end", { message: { role: "assistant", stopReason: "stop", content: [{ type: "text", text: "Done." }] } }, ctx);
+  assert.equal(pi.fire("agent_before_settle", { outcome: "completed", entries: [] }, ctx), undefined);
+  const q = fakePi(); installStepCards(q, options({ AGENTBOX_CARDS: "step" }));
+  pinCart(q);
+  q.fire("tool_result", { toolCallId: "t", toolName: "run_tests", content: [{ type: "text", text: OK }] }, ctx);
+  let n = 0;
+  for (let i = 0; i < 6; i++) {
+    q.fire("message_end", { message: { role: "assistant", stopReason: "stop", content: [{ type: "text", text: "Done." }] } }, ctx);
+    if (q.fire("agent_before_settle", { outcome: "completed", entries: [] }, ctx)?.continue) n++;
+  }
+  assert.equal(n, 3);
+});

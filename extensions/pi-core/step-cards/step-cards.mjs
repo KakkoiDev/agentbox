@@ -141,7 +141,7 @@ export function looseArgs(a) {
 
 export function installStepCards(pi, opts) {
   if (!opts.on) return;
-  const s = pi.state = { goal: null, todo: [], facts: [], card: null, refuted: 0, cardless: new Set(), uncalled: false, nudges: 0, step: !!opts.step, specs: [] };
+  const s = pi.state = { goal: null, todo: [], facts: [], card: null, refuted: 0, cardless: new Set(), uncalled: false, nudges: 0, step: !!opts.step, specs: [], specFns: [], probeNudges: 0 };
 
   const tick = (d) => {
     const n = Number(d), item = Number.isInteger(n) ? s.todo[n - 1]
@@ -211,7 +211,7 @@ export function installStepCards(pi, opts) {
       const doc = line.match(/^\s*(?:"""|\'\'\')(.+?)(?:"""|\'\'\')\s*$/);
       if (doc && fn) {
         const spec = `${path.replace(/^\.\//, "")} ${fn}: ${doc[1].trim()}`;
-        if (!s.specs.includes(spec)) s.specs.push(spec);
+        if (!s.specs.includes(spec)) { s.specs.push(spec); s.specFns.push({ file: path.replace(/^\.\//, "").split("/").pop(), fn, text: doc[1].trim(), probed: false }); }
         fn = null;
       }
     }
@@ -293,7 +293,18 @@ export function installStepCards(pi, opts) {
           `${f} when the tests passed:\n${[...s.good.get(f)].sort((a, b) => a[0] - b[0]).map(([n, l]) => `${n}| ${l}`).join("\n")}`).join("\n")}`);
       }
       s.card = null;
-    } else got = `${tool} ${short(text.split("\n")[0], 120)}`;
+    } else {
+      got = `${tool} ${short(text.split("\n")[0], 120)}`;
+      // step-7 cart-two-bugs: a printed value against the expectation, compared by the harness, not in the model's head
+      const out = String(text).trim().split("\n").filter((l) => l.trim()).pop()?.trim();
+      const want = exp ? (exp.match(/=\s*([^=]+)$/)?.[1] ?? exp).trim().replace(/^["'`]|["'`.]$/g, "").trim() : "";
+      if (tool === "bash" && out && want && want.length <= 60 && out.length <= 200) {
+        if (out === want || out.replace(/^["']|["']$/g, "") === want) { verdict = "confirmed"; notes.push("MATCH: as you expected."); }
+        else { verdict = "refuted"; got = `bash printed ${short(out, 80)}, expected ${want}`;
+          notes.push(`DIFFERENT: the output is ${short(out, 80)}; you expected ${want}. Either the code or your working-out is wrong: work the spec out again step by step, then fix whichever is wrong.`); }
+      }
+      if (tool === "bash" && s.passing) for (const f of s.specFns) if (String(args?.command ?? "").includes(f.fn)) f.probed = true;
+    }
     s.facts.push({ verdict, fact: hyp && verdict !== "seen" ? `${hyp} -> ${got}` : got });
     if (verdict === "refuted") s.refuted++;
     else if (verdict === "confirmed" || ts?.pass) s.refuted = 0;
@@ -328,7 +339,7 @@ export function installStepCards(pi, opts) {
       const content = outcome?.result?.content ?? [];
       const text = content.filter((c) => c?.type === "text").map((c) => c.text || "").join("\n");
       const notes = check(real, text, !!outcome?.isError, card, realArgs);
-      if (!testSummary(text) && exp && !outcome?.isError) notes.push(`You expected: ${exp}. Compare it with the output above.`);
+      if (!testSummary(text) && exp && !outcome?.isError && !notes.some((n) => /^(MATCH|DIFFERENT)/.test(n))) notes.push(`You expected: ${exp}. Compare it with the output above.`);
       const out = [...content];
       if (notes.length) out.push({ type: "text", text: `\n[harness check] ${notes.join(" ")}` });
       return { content: out, isError: !!outcome?.isError };
@@ -412,7 +423,17 @@ export function installStepCards(pi, opts) {
   });
 
   pi.on("agent_before_settle", (event) => {
-    if (event?.continue || event?.outcome !== "completed" || !s.uncalled || s.nudges >= 3) return undefined;
+    if (event?.continue || event?.outcome !== "completed") return undefined;
+    // step-7 cart-two-bugs: told to check the code against the SPEC, LFM wrote "Our changes satisfy both" and finished;
+    // the hidden test found the rounding wrong. The check has to be a real call: one probe per SPEC function.
+    const open = opts.step && s.passing && !s.uncalled ? s.specFns.filter((f) => !f.probed) : [];
+    if (open.length && s.probeNudges < 3) {
+      s.probeNudges++;
+      const lines = open.slice(0, 4).map((f) => `- ${f.fn} (${f.text}): python3 -c "from ${f.file.replace(/\.py$/, "")} import *; print(...)"`);
+      return { entries: [...(event.entries || []), { type: "custom_message", customType: "step-cards", display: true,
+        content: `Before you finish, test each SPEC line with a real call, not in your head. For each one, call step with tool bash and a python3 -c command that prints the result for awkward inputs (odd numbers that do not divide evenly, zero, empty, extra spaces), and put in expect the value the SPEC gives, worked out step by step:\n${lines.join("\n")}` }], continue: true };
+    }
+    if (!s.uncalled || s.nudges >= 3) return undefined;
     s.nudges++; s.uncalled = false;
     return { entries: [...(event.entries || []), { type: "custom_message", customType: "step-cards", display: true,
       content: "You wrote a card as text but made no tool call. Make the tool call now, with the card in its arguments (hypothesis, expect, learned)." }], continue: true };
