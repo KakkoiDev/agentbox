@@ -1,0 +1,115 @@
+// AGENTBOX_CARDS=step: one tool, step, carries the card and the action; the harness runs the action and fills in the
+// factual half of the card (what the result showed, whether it matched the expectation)
+import test from "node:test";
+import assert from "node:assert/strict";
+import { installStepCards, options, testSummary, notebookText } from "../step-cards.mjs";
+
+function fakePi() {
+  const handlers = {}, p = { tools: {} };
+  p.on = (e, h) => { (handlers[e] ||= []).push(h); };
+  p.fire = (e, ev, ctx) => (handlers[e] || []).map(h => h(ev, ctx)).find(r => r !== undefined);
+  p.registerTool = t => { p.tools[t.name] = t; };
+  p.getAllTools = () => [{ name: "view_file", description: "Show a file with line numbers", parameters: { properties: { path: {}, start: {}, end: {} } } },
+    { name: "run_tests", description: "Run the tests", parameters: { properties: {} } }, { name: "plan", description: "", parameters: { properties: {} } },
+    p.tools.step];
+  return p;
+}
+const ctx = { model: { id: "lfm2.5:8b-a1b" }, cwd: "/w" };
+const FAIL = "test_add (test_calc.T.test_add) ... FAIL\n\n======\nFAIL: test_add (test_calc.T.test_add)\n------\nTraceback (most recent call last):\n  File \"test_calc.py\", line 7, in test_add\n    self.assertEqual(add(2, 3), 5)\nAssertionError: -1 != 5\n\n------\nRan 1 test in 0.000s\n\nFAILED (failures=1)\n";
+const OK = "test_add (test_calc.T.test_add) ... ok\n\n------\nRan 1 test in 0.000s\n\nOK\n";
+const tctx = (outputs, calls = []) => ({ ...ctx, executeTool: async (name, args) => { calls.push([name, args]);
+  return { isError: false, result: { content: [{ type: "text", text: outputs[name] ?? `${name} ran` }] } }; } });
+
+test("step mode is AGENTBOX_CARDS=step", () => {
+  assert.deepEqual([options({ AGENTBOX_CARDS: "step" }).on, options({ AGENTBOX_CARDS: "step" }).step], [true, true]);
+  assert.equal(options({ AGENTBOX_CARDS: "1" }).step, false);
+});
+
+test("testSummary reads unittest output", () => {
+  assert.deepEqual(testSummary(FAIL), { ran: 1, failed: 1, pass: false, first: "test_add: AssertionError: -1 != 5" });
+  assert.deepEqual(testSummary(OK), { ran: 1, failed: 0, pass: true, first: null });
+  assert.equal(testSummary("listing"), null);
+});
+
+test("step runs the named tool and returns its output with the harness's check of the expectation", async () => {
+  const pi = fakePi(); installStepCards(pi, options({ AGENTBOX_CARDS: "step" }));
+  const calls = [];
+  const r = await pi.tools.step.execute("s1", { hypothesis: "add subtracts", expect: "the test passes", tool: "run_tests", args: {} }, undefined, undefined, tctx({ run_tests: FAIL }, calls));
+  assert.deepEqual(calls, [["run_tests", {}]]);
+  const t = r.content.map(c => c.text).join("\n");
+  assert.match(t, /AssertionError: -1 != 5/, "the tool's own output");
+  assert.match(t, /SURPRISE: you expected the tests to pass; 1 of 1 failed/);
+  assert.match(notebookText(pi.state), /\(refuted\) add subtracts -> tests: 1 of 1 failed \(test_add: AssertionError: -1 != 5\)/);
+});
+
+test("a matched expectation is confirmed; a file read is recorded as a fact without a verdict", async () => {
+  const pi = fakePi(); installStepCards(pi, options({ AGENTBOX_CARDS: "step" }));
+  let r = await pi.tools.step.execute("s1", { hypothesis: "add is broken", expect: "a failure", tool: "run_tests" }, undefined, undefined, tctx({ run_tests: FAIL }));
+  assert.match(r.content.map(c => c.text).join("\n"), /MATCH: as you expected/);
+  r = await pi.tools.step.execute("s2", { hypothesis: "line 3 subtracts", expect: "return a - b", tool: "view_file", args: { path: "calc.py" } }, undefined, undefined, tctx({ view_file: "calc.py: 3 lines\n1| def add(a, b):\n3|     return a - b" }));
+  const t = r.content.map(c => c.text).join("\n");
+  assert.match(t, /You expected: return a - b\. Compare it with the output above\./);
+  assert.match(notebookText(pi.state), /\(confirmed\) add is broken -> tests: 1 of 1 failed/);
+  assert.match(notebookText(pi.state), /\(seen\) view_file calc\.py: 3 lines/);
+});
+
+test("step takes the action in the shapes LFM writes: args as a JSON string, or one action object", async () => {
+  const pi = fakePi(); installStepCards(pi, options({ AGENTBOX_CARDS: "step" }));
+  const calls = [];
+  await pi.tools.step.execute("s1", { hypothesis: "h", expect: "e", tool: "view_file", args: '{"path": "a.py"}' }, undefined, undefined, tctx({}, calls));
+  await pi.tools.step.execute("s2", { hypothesis: "h", expect: "e", action: { name: "view_file", arguments: { path: "b.py" } } }, undefined, undefined, tctx({}, calls));
+  await pi.tools.step.execute("s3", { hypothesis: "h", expect: "e", tool: "view_file", path: "c.py" }, undefined, undefined, tctx({}, calls));
+  assert.deepEqual(calls, [["view_file", { path: "a.py" }], ["view_file", { path: "b.py" }], ["view_file", { path: "c.py" }]]);
+});
+
+test("step without a tool, or with step or plan as the tool, says what is missing and runs nothing", async () => {
+  const pi = fakePi(); installStepCards(pi, options({ AGENTBOX_CARDS: "step" }));
+  const calls = [];
+  for (const p of [{ hypothesis: "h" }, { hypothesis: "h", tool: "step" }]) {
+    const r = await pi.tools.step.execute("s", p, undefined, undefined, tctx({}, calls));
+    assert.equal(r.isError, true);
+    assert.match(r.content[0].text, /name the tool to run: view_file, run_tests/);
+  }
+  assert.deepEqual(calls, []);
+});
+
+test("two surprises in a row ask to step back; tests passing ask to mark the todo and finish", async () => {
+  const pi = fakePi(); installStepCards(pi, options({ AGENTBOX_CARDS: "step" }));
+  await pi.tools.plan.execute("p", { goal: "fix add", todo: ["fix add"] });
+  for (const i of [1, 2]) await pi.tools.step.execute(`s${i}`, { hypothesis: "h", expect: "pass", tool: "run_tests" }, undefined, undefined, tctx({ run_tests: FAIL }));
+  assert.match(notebookText(pi.state), /Step back/);
+  const r = await pi.tools.step.execute("s3", { hypothesis: "fixed", expect: "pass", tool: "run_tests" }, undefined, undefined, tctx({ run_tests: OK }));
+  assert.match(r.content.map(c => c.text).join("\n"), /The tests pass\. Mark the finished items with plan \(done\), then reply with a short summary\./);
+  assert.doesNotMatch(notebookText(pi.state), /Step back/);
+});
+
+test("the system prompt teaches step and lists the tools it can run with their arguments", () => {
+  const pi = fakePi(); installStepCards(pi, options({ AGENTBOX_CARDS: "step" }));
+  const r = pi.fire("before_agent_start", { systemPrompt: "base" }, ctx);
+  assert.match(r.systemPrompt, /do every step by calling the step tool/);
+  assert.match(r.systemPrompt, /- view_file \(path, start, end\): Show a file with line numbers/);
+  assert.doesNotMatch(r.systemPrompt, /- plan \(|- step \(/);
+  assert.doesNotMatch(r.systemPrompt, /learned/);
+});
+
+test("step hides the other tools from the model (they stay callable through it)", () => {
+  const pi = fakePi(); installStepCards(pi, options({ AGENTBOX_CARDS: "step" }));
+  const out = pi.tools.step.prepareLoadout({ declared: [{ name: "view_file" }, { name: "bash" }, { name: "plan" }, { name: "step" }] });
+  assert.deepEqual(out.hiddenDeclarations, ["view_file", "bash"]);
+});
+
+test("a JSON reply naming a tool becomes a step call", () => {
+  const pi = fakePi(); installStepCards(pi, options({ AGENTBOX_CARDS: "step" }));
+  const m = { role: "assistant", stopReason: "stop", content: [{ type: "text", text: JSON.stringify({ hypothesis: "h", expect: "e", tool_call: { name: "view_file", arguments: { path: "a.py" } } }) }] };
+  const r = pi.fire("message_end", { message: m }, ctx);
+  const call = r.message.content[0];
+  assert.equal(call.name, "step");
+  assert.deepEqual(call.arguments, { hypothesis: "h", expect: "e", tool: "view_file", args: { path: "a.py" } });
+});
+
+test("a direct call to a hidden tool still runs, with a reminder to use step", () => {
+  const pi = fakePi(); installStepCards(pi, options({ AGENTBOX_CARDS: "step" }));
+  pi.fire("message_end", { message: { role: "assistant", content: [{ type: "toolCall", id: "c1", name: "view_file", arguments: { path: "a" } }] } }, ctx);
+  const r = pi.fire("tool_result", { toolCallId: "c1", content: [{ type: "text", text: "x" }] }, ctx);
+  assert.match(r.content.at(-1).text, /Use the step tool/);
+});

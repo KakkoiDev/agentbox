@@ -306,8 +306,8 @@ function extensionsFor(model, extra = []) {
   // AGENTBOX_STAY_INSIDE=1): Flint 1.1 spent most of some tasks searching / for hidden tests despite a rule against it
   if (process.env.AGENTBOX_STAY_INSIDE === "1" && !extra.includes("stay-inside"))
     always.push({ part: "stay-inside", path: PARTS["stay-inside"], why: "unattended run: searches stay in the project (AGENTBOX_STAY_INSIDE=1)" });
-  if (process.env.AGENTBOX_CARDS === "1" && !extra.includes("step-cards"))
-    always.push({ part: "step-cards", path: PARTS["step-cards"], why: "the card is the thinking; the harness keeps the notebook (AGENTBOX_CARDS=1)" });
+  if (["1", "step"].includes(process.env.AGENTBOX_CARDS) && !extra.includes("step-cards"))
+    always.push({ part: "step-cards", path: PARTS["step-cards"], why: `the card is the thinking; the harness keeps the notebook (AGENTBOX_CARDS=${process.env.AGENTBOX_CARDS})` });
   if (process.env.AGENTBOX_SMALL_TOOLS !== "off" && !extra.includes("small-tools"))
     always.push({ part: "small-tools", path: PARTS["small-tools"], why: "line-number file tools for small models (LFM): edits without quoting old text" });
   return [...parts.map((p) => ({ part: p.part, path: PARTS[p.part], why: p.why })), ...always,

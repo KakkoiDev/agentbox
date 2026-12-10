@@ -28,7 +28,41 @@ Work like a scientist. Keep your thinking short: each step is one tool call that
 
 // AGENTBOX_CARDS_PREFILL=0: keep the model's hidden thinking (LFM stopped making real tool calls after the empty thinking
 // block: ladder-1m cards-1 and cards-2, 1/5 each, cards written as JSON text and no call)
-export const options = (env = process.env) => ({ on: env.AGENTBOX_CARDS === "1", prefill: env.AGENTBOX_CARDS_PREFILL !== "0" });
+// AGENTBOX_CARDS=1: the card rides in every tool call's arguments. AGENTBOX_CARDS=step: one tool, step, carries the
+// card and the action; the harness runs the action and fills in what the result showed and whether it was expected
+export const options = (env = process.env) => ({ on: ["1", "step"].includes(env.AGENTBOX_CARDS), step: env.AGENTBOX_CARDS === "step",
+  prefill: env.AGENTBOX_CARDS_PREFILL !== "0" });
+
+export const METHOD_STEP = `## How to work: one small step at a time
+Work like a scientist. Keep your thinking short: each step tests one idea.
+- Start by calling the plan tool once with the goal and the todo list (every requirement, also ones no test checks).
+- Then do every step by calling the step tool: hypothesis (what you believe), expect (what the result will show if you
+  are right), tool (which tool to run) and args (its arguments). The harness runs the tool, shows you its output, and
+  tells you whether your expectation matched. A surprise is the clue: the next hypothesis comes from it.
+- First read the test file and run the tests. Then one failure or todo item at a time. Edit only once a result has
+  shown where the problem is; make the smallest change; then run the tests.
+- Never work out in your head what a tool can show you: run the test or read the file instead.
+- What the harness tells you (the notebook, the check) is true: do not re-check it.
+- When the tests pass, mark the finished items with plan (done) and reply with a short summary.`;
+
+const short = (t, n = 160) => { const x = String(t ?? "").replace(/\s+/g, " ").trim(); return x.length > n ? `${x.slice(0, n)}...` : x; };
+
+// what python's unittest printed: how many ran, how many failed, and the first failure in one line
+export function testSummary(out) {
+  const t = String(out ?? "");
+  const ran = t.match(/^Ran (\d+) tests?/m);
+  if (!ran) return null;
+  const f = t.match(/^FAILED \(([^)]*)\)/m);
+  const failed = f ? [...f[1].matchAll(/(?:failures|errors)=(\d+)/g)].reduce((a, m) => a + Number(m[1]), 0) : 0;
+  let first = null;
+  const head = t.match(/^(?:FAIL|ERROR): (\w+)/m);
+  if (head) {
+    const after = t.slice(t.indexOf(head[0]));
+    const err = after.match(/^(\w*(?:Error|Exception)\b.*)$/m);
+    first = `${head[1]}: ${short(err ? err[1] : "failed", 120)}`;
+  }
+  return { ran: Number(ran[1]), failed, pass: !f && /^OK\b/m.test(t), first };
+}
 
 /** The card fields in one reply. */
 export function parseCard(text) {
@@ -76,13 +110,14 @@ export function notebookText(s) {
   if (s.card) out.push(`LAST CARD: HYPOTHESIS: ${s.card.hypothesis} | EXPECT: ${s.card.expect ?? "(none)"}`);
   if (!s.goal) out.push("NEXT: call plan with the goal and the todo list, then read the tests and run them.");
   else if (s.refuted >= 2) out.push("NEXT: two hypotheses in a row were wrong. Step back: re-read the requirement and the test for this item, list what you know for sure, and form a new hypothesis from those facts only.");
+  else if (s.step) out.push("NEXT: call step with hypothesis, expect, tool and args.");
   else out.push("NEXT: the next tool call, with learned (what the output above showed), hypothesis and expect.");
   return out.join("\n");
 }
 
 export function installStepCards(pi, opts) {
   if (!opts.on) return;
-  const s = pi.state = { goal: null, todo: [], facts: [], card: null, refuted: 0, cardless: new Set(), uncalled: false, nudges: 0 };
+  const s = pi.state = { goal: null, todo: [], facts: [], card: null, refuted: 0, cardless: new Set(), uncalled: false, nudges: 0, step: !!opts.step };
 
   const tick = (d) => {
     const n = Number(d), item = Number.isInteger(n) ? s.todo[n - 1]
@@ -113,7 +148,7 @@ export function installStepCards(pi, opts) {
       const again = s.goal && noDone;   // cards-10: it re-sent goal and todo every time
       if (again) {
         if (p?.goal) s.next = String(p.goal);
-        return { content: [{ type: "text", text: `Noted. Now act: make the tool call for this step (view_file, run_tests, replace_lines...), with your card.` }] };
+        return { content: [{ type: "text", text: s.step ? "Noted. Now act: call step with hypothesis, expect, tool and args." : `Noted. Now act: make the tool call for this step (view_file, run_tests, replace_lines...), with your card.` }] };
       }
       if (p?.goal && !s.goal) s.goal = String(p.goal);
       const todo = Array.isArray(p?.todo) ? p.todo : typeof p?.todo === "string" ? p.todo.split(/\n|;\s*/) : [];
@@ -125,9 +160,69 @@ export function installStepCards(pi, opts) {
     },
   });
 
+  const OWN = ["plan", "step"];
+  const runnable = () => (pi.getAllTools?.() ?? []).filter((t) => t?.name && !OWN.includes(t.name));
+  if (opts.step) pi.registerTool?.({
+    name: "step", label: "Step",
+    description: "Do one step: what you believe (hypothesis), what the result will show if you are right (expect), and the tool to run (tool, args). The harness runs the tool, returns its output and checks your expectation.",
+    promptSnippet: "One step: hypothesis, expect, and the tool to run",
+    // no types on tool and args: LFM sends args as a JSON string or the action as one object (see execute)
+    parameters: { type: "object", properties: {
+      hypothesis: { type: "string", description: "What you believe now, in one sentence" },
+      expect: { type: "string", description: "What the result will show if you are right" },
+      tool: { description: "The tool to run, e.g. view_file, run_tests, replace_lines" },
+      args: { description: "The tool's arguments, as an object" } } },
+    // strict: the model sees only step and plan; the other tools stay active, so step can run them
+    prepareLoadout: (loadout) => ({ hiddenDeclarations: (loadout?.declared ?? []).map((t) => t.name).filter((n) => !OWN.includes(n)) }),
+    async execute(_id, p, signal, _onUpdate, ctx) {
+      const act = p?.action ?? p?.tool_call ?? p?.call;
+      const tool = String((act && typeof act === "object" ? act.name ?? act.tool : null) ?? p?.tool ?? p?.tool_name ?? p?.name ?? "").trim();
+      let args = act && typeof act === "object" ? act.arguments ?? act.args ?? {} : p?.args ?? p?.arguments;
+      if (typeof args === "string") { try { args = JSON.parse(args); } catch { args = {}; } }
+      if (!args || typeof args !== "object" || Array.isArray(args)) args = {};
+      if (!Object.keys(args).length) {   // LFM puts the tool's arguments next to the card: path, start, ...
+        const skip = new Set(["hypothesis", "expect", "tool", "tool_name", "name", "args", "arguments", "action", "tool_call", "call", "learned"]);
+        args = Object.fromEntries(Object.entries(p ?? {}).filter(([k]) => !skip.has(k)));
+      }
+      const names = runnable().map((t) => t.name);
+      if (!tool || OWN.includes(tool)) return { isError: true, content: [{ type: "text", text: `step needs the tool to run: name the tool to run: ${names.join(", ")}; and its args.` }] };
+      const hyp = short(p?.hypothesis ?? "", 200), exp = short(p?.expect ?? "", 200);
+      if (hyp) s.card = { hypothesis: hyp, expect: exp || null };
+      const outcome = await ctx.executeTool(tool, args, { signal });
+      const content = outcome?.result?.content ?? [];
+      const text = content.filter((c) => c?.type === "text").map((c) => c.text || "").join("\n");
+      const notes = [];
+      const ts = testSummary(text);
+      let got, verdict = "seen";
+      if (outcome?.isError) got = `${tool} error: ${short(text, 140)}`;
+      else if (ts) {
+        got = ts.pass ? `tests: all ${ts.ran} pass` : `tests: ${ts.failed} of ${ts.ran} failed${ts.first ? ` (${ts.first})` : ""}`;
+        const wantPass = /\b(pass|passes|passing|ok|succeed|succeeds|green)\b/i.test(exp) && !/\b(fail|fails|failure|error)\b/i.test(exp);
+        const wantFail = /\b(fail|fails|failure|failing|error|red)\b/i.test(exp);
+        if (wantPass || wantFail) {
+          const match = wantPass === ts.pass;
+          verdict = match ? "confirmed" : "refuted";
+          notes.push(match ? "MATCH: as you expected." : `SURPRISE: you expected the tests to ${wantPass ? "pass" : "fail"}; ${ts.pass ? `all ${ts.ran} pass` : `${ts.failed} of ${ts.ran} failed`}. Your hypothesis was wrong or incomplete: the output above shows why.`);
+        }
+        if (ts.pass) notes.push("The tests pass. Mark the finished items with plan (done), then reply with a short summary.");
+      } else {
+        got = `${tool} ${short(text.split("\n")[0], 120)}`;
+        if (exp) notes.push(`You expected: ${exp}. Compare it with the output above.`);
+      }
+      s.facts.push({ verdict, fact: hyp && verdict !== "seen" ? `${hyp} -> ${got}` : got });
+      if (verdict === "refuted") s.refuted++;
+      else if (verdict === "confirmed" || ts?.pass) s.refuted = 0;
+      const out = [...content];
+      if (notes.length) out.push({ type: "text", text: `\n[harness check] ${notes.join(" ")}` });
+      return { content: out, isError: !!outcome?.isError };
+    },
+  });
+
   pi.on("before_agent_start", (event) => {
     if (typeof event?.systemPrompt !== "string") return undefined;
-    return { systemPrompt: `${event.systemPrompt}\n\n${METHOD}` };
+    if (!opts.step) return { systemPrompt: `${event.systemPrompt}\n\n${METHOD}` };
+    const list = runnable().map((t) => `- ${t.name} (${Object.keys(t.parameters?.properties ?? {}).join(", ")}): ${short(t.description, 140)}`);
+    return { systemPrompt: `${event.systemPrompt}\n\n${METHOD_STEP}\n\nTools the step tool can run (tool, then args):\n${list.join("\n")}` };
   });
 
   pi.on("message_end", (event) => {
@@ -144,6 +239,12 @@ export function installStepCards(pi, opts) {
       // tool_call in it, that is the step: record the card and todo, make the call
       const tc = o && typeof o === "object" ? (o.tool_call ?? o.toolCall ?? o.action ?? o.call) : null;
       const tname = tc && typeof tc === "object" ? String(tc.name ?? tc.tool ?? tc.tool_name ?? "") : "";
+      if (tname && opts.step && !OWN.includes(tname)) {
+        const args = { ...(tc.arguments ?? tc.args ?? tc.parameters ?? {}) };
+        const call = { hypothesis: String(o.hypothesis ?? args.hypothesis ?? ""), expect: String(o.expect ?? args.expect ?? ""), tool: tname, args };
+        delete args.hypothesis; delete args.expect; delete args.learned;
+        return { message: { ...m, content: [{ type: "toolCall", id: `sc_${Date.now()}`, name: "step", arguments: call }], stopReason: "toolUse" } };
+      }
       if (tname) {
         if (!s.goal && (o.goal || o.plan)) s.goal = String(o.goal ?? o.plan);
         if (!s.todo.length && Array.isArray(o.todo)) s.todo = o.todo.map((t) => ({ text: String(t), done: false }));
@@ -176,7 +277,8 @@ export function installStepCards(pi, opts) {
     }
     // a card, then no call, or anything shaped like a JSON object (cards-14: broken JSON was taken as the answer): not an ending
     s.uncalled = !calls.length && (!!(c.hypothesis || c.goal || c.todo.length) || /^\s*\{/.test(text));
-    if (calls.length && s.goal && !c.hypothesis && !c.goal) for (const x of calls) s.cardless.add(x.id);
+    if (opts.step) { for (const x of calls) if (!OWN.includes(x.name)) s.cardless.add(x.id); }
+    else if (calls.length && s.goal && !c.hypothesis && !c.goal) for (const x of calls) s.cardless.add(x.id);
     return undefined;
   });
 
@@ -190,7 +292,7 @@ export function installStepCards(pi, opts) {
   pi.on("tool_result", (event) => {
     if (!s.cardless.has(event?.toolCallId)) return undefined;
     s.cardless.delete(event.toolCallId);
-    return { content: [...(event.content || []), { type: "text", text: "(Card missing: give every call hypothesis and expect arguments, and learned for what the last result showed.)" }] };
+    return { content: [...(event.content || []), { type: "text", text: opts.step ? "(Use the step tool for every action: hypothesis, expect, tool and args. The harness checks your expectation.)" : "(Card missing: give every call hypothesis and expect arguments, and learned for what the last result showed.)" }] };
   });
 
   pi.on("context", (event, ctx) => {
