@@ -107,7 +107,8 @@ export function notebookText(s) {
   const out = ["NOTEBOOK (kept by the harness: it is true, do not re-check it)"];
   if (s.goal) out.push(`GOAL: ${s.goal}`);
   if (s.todo.length) out.push("TODO:", ...s.todo.map((t, i) => `[${t.done ? "x" : " "}] ${i + 1}. ${t.text}`));
-  if (s.specs?.length) out.push("SPEC (from the docstrings; the code must meet every part, also what no test checks):", ...s.specs.slice(0, 12).map((x) => `- ${x}`));
+  if (s.task) out.push("TASK (the spec, also what no test checks):", s.task.length > 700 ? `${s.task.slice(0, 700)}...` : s.task);
+    if (s.specs?.length) out.push("SPEC (from the docstrings; the code must meet every part, also what no test checks):", ...s.specs.slice(0, 12).map((x) => `- ${x}`));
     if (s.facts.length) out.push("FACTS:", ...s.facts.slice(-12).map((f) => `- (${f.verdict}) ${f.fact}`));
   if (s.next && !s.passing) out.push(`NEXT STEP: ${s.next}`);
   if (s.card) out.push(`LAST CARD: HYPOTHESIS: ${s.card.hypothesis} | EXPECT: ${s.card.expect ?? "(none)"}`);
@@ -303,7 +304,9 @@ export function installStepCards(pi, opts) {
         else { verdict = "refuted"; got = `bash printed ${short(out, 80)}, expected ${want}`;
           notes.push(`DIFFERENT: the output is ${short(out, 80)}; you expected ${want}. Either the code or your working-out is wrong: work the spec out again step by step, then fix whichever is wrong.`); }
       }
-      if (tool === "bash" && s.passing) for (const f of s.specFns) if (String(args?.command ?? "").includes(f.fn)) f.probed = true;
+      // a probe counts when the harness could compare it with an expectation (step-8: LFM printed the visible test's own
+      // case, expecting nothing, and the leading-space bug stayed)
+      if (tool === "bash" && s.passing && verdict !== "seen") for (const f of s.specFns) if (String(args?.command ?? "").includes(f.fn)) f.probed = true;
     }
     s.facts.push({ verdict, fact: hyp && verdict !== "seen" ? `${hyp} -> ${got}` : got });
     if (verdict === "refuted") s.refuted++;
@@ -349,6 +352,15 @@ export function installStepCards(pi, opts) {
   pi.on("before_agent_start", (event) => {
     if (typeof event?.systemPrompt !== "string") return undefined;
     if (!opts.step) return { systemPrompt: `${event.systemPrompt}\n\n${METHOD}` };
+    // step-8 parse-duration: the spec was the task text, not a docstring; it is pinned, and each function it names in
+    // backticks is probed before the end, with the task's quoted examples as inputs
+    if (typeof event?.prompt === "string" && event.prompt.trim() && !s.task) {
+      s.task = event.prompt.trim();
+      const file = s.task.match(/\b(\w+\.py)\b/)?.[1] ?? "";
+      const examples = [...s.task.matchAll(/"([^"\n]{1,30})"/g)].map((m) => m[1]);
+      for (const m of s.task.matchAll(/`(\w+)\(([^)`]*)\)`/g))
+        if (file && !s.specFns.some((f) => f.fn === m[1])) s.specFns.push({ file, fn: m[1], text: "the task", examples, probed: false });
+    }
     return { systemPrompt: `${event.systemPrompt}\n\n${METHOD_STEP}` };
   });
 
@@ -429,7 +441,13 @@ export function installStepCards(pi, opts) {
     const open = opts.step && s.passing && !s.uncalled ? s.specFns.filter((f) => !f.probed) : [];
     if (open.length && s.probeNudges < 3) {
       s.probeNudges++;
-      const lines = open.slice(0, 4).map((f) => `- ${f.fn} (${f.text}): python3 -c "from ${f.file.replace(/\.py$/, "")} import *; print(...)"`);
+      // awkward inputs made from the docstring's own example ("Hello  World!" -> ...): padded, empty, one character
+      const tries = (f) => {
+        if (f.examples?.length) return ` Try for example: ${[...f.examples.slice(0, 4), ""].map((x) => `${f.fn}("${x}")`).join(", ")}.`;
+        const ex = f.text.match(/"([^"]+)"\s*->/)?.[1];
+        return ex ? ` Try for example: ${[`"  ${ex}  "`, '""', `"${ex[0]}"`].map((x) => `${f.fn}(${x})`).join(", ")}.` : "";
+      };
+      const lines = open.slice(0, 4).map((f) => `- ${f.fn} (${f.text}): python3 -c "from ${f.file.replace(/\.py$/, "")} import *; print(...)".${tries(f)}`);
       return { entries: [...(event.entries || []), { type: "custom_message", customType: "step-cards", display: true,
         content: `Before you finish, test each SPEC line with a real call, not in your head. For each one, call step with tool bash and a python3 -c command that prints the result for awkward inputs (odd numbers that do not divide evenly, zero, empty, extra spaces), and put in expect the value the SPEC gives, worked out step by step:\n${lines.join("\n")}` }], continue: true };
     }

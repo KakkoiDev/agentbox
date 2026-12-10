@@ -255,6 +255,11 @@ test("step-7 run (cart-two-bugs: 'Our changes satisfy both', checked in its head
   assert.match(msg, /python3 -c/);
   assert.match(msg, /from cart import/);
   // a probe naming the function marks it checked; then the answer is accepted
+  // a probe without an expectation is not a check (step-8: LFM printed the visible test's own case, expecting nothing)
+  pi.fire("tool_result", { toolCallId: "b0", toolName: "bash", input: { command: "python3 -c \"from cart import Cart; c=Cart(); print(c.with_coupon(10))\"" }, content: [{ type: "text", text: "540" }] }, ctx);
+  pi.fire("message_end", { message: { role: "assistant", stopReason: "stop", content: [{ type: "text", text: "Done." }] } }, ctx);
+  assert.equal(pi.fire("agent_before_settle", { outcome: "completed", entries: [] }, ctx)?.continue, true);
+  pi.state.card = { hypothesis: "rounds the total down", expect: "807" };
   pi.fire("tool_result", { toolCallId: "b", toolName: "bash", input: { command: "python3 -c \"from cart import Cart; c=Cart(); print(c.with_coupon(10))\"" }, content: [{ type: "text", text: "807" }] }, ctx);
   pi.fire("message_end", { message: { role: "assistant", stopReason: "stop", content: [{ type: "text", text: "Done." }] } }, ctx);
   assert.equal(pi.fire("agent_before_settle", { outcome: "completed", entries: [] }, ctx), undefined);
@@ -283,4 +288,29 @@ test("the probe nudge stops after three, and never fires without SPEC lines", ()
     if (q.fire("agent_before_settle", { outcome: "completed", entries: [] }, ctx)?.continue) n++;
   }
   assert.equal(n, 3);
+});
+
+test("step-8 run (slug-two-files): the probe nudge suggests awkward inputs made from the docstring's own example", () => {
+  const pi = fakePi(); installStepCards(pi, options({ AGENTBOX_CARDS: "step" }));
+  pi.fire("tool_result", { toolCallId: "v", toolName: "view_file", content: [{ type: "text",
+    text: 'util.py: 3 lines\n1| def slugify(title):\n2|     """Lowercase words joined by single hyphens: "Hello  World!" -> "hello-world"."""\n3|     return title' }] }, ctx);
+  pi.fire("tool_result", { toolCallId: "t", toolName: "run_tests", content: [{ type: "text", text: OK }] }, ctx);
+  pi.fire("message_end", { message: { role: "assistant", stopReason: "stop", content: [{ type: "text", text: "Done." }] } }, ctx);
+  const msg = pi.fire("agent_before_settle", { outcome: "completed", entries: [] }, ctx).entries.at(-1).content;
+  assert.match(msg, /slugify\("  Hello  World!  "\)/);
+  assert.match(msg, /slugify\(""\)/);
+  assert.match(msg, /slugify\("H"\)/);
+});
+
+test("step-8 run (parse-duration: the spec was in the task, not a docstring): the task text is pinned, and the function it names is probed", () => {
+  const pi = fakePi(); installStepCards(pi, options({ AGENTBOX_CARDS: "step" }));
+  const task = 'Implement `parse_duration(text)` in duration.py: it returns the number of seconds in strings like "1h30m", "45s", "2m5s", "1h".\nUnits are h, m and s, each used at most once, in that order. Anything else (empty string, unknown unit, a number with no unit) raises ValueError.\nMake `python3 -m unittest` pass.';
+  pi.fire("before_agent_start", { prompt: task, systemPrompt: "base" }, ctx);
+  assert.match(notebookText(pi.state), /TASK \(the spec, also what no test checks\):\nImplement `parse_duration\(text\)` in duration\.py/);
+  pi.fire("tool_result", { toolCallId: "t", toolName: "run_tests", content: [{ type: "text", text: OK }] }, ctx);
+  pi.fire("message_end", { message: { role: "assistant", stopReason: "stop", content: [{ type: "text", text: "Done." }] } }, ctx);
+  const msg = pi.fire("agent_before_settle", { outcome: "completed", entries: [] }, ctx).entries.at(-1).content;
+  assert.match(msg, /- parse_duration \(the task\): python3 -c "from duration import \*; print\(\.\.\.\)"/);
+  assert.match(msg, /parse_duration\("2m5s"\)/);
+  assert.match(msg, /parse_duration\(""\)/);
 });
