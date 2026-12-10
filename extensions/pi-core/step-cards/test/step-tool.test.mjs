@@ -175,3 +175,33 @@ test("a JSON reply naming a tool becomes a step call", () => {
   assert.deepEqual(call.arguments, { hypothesis: "h", expect: "e", tool: "view_file", args: { path: "a.py" } });
 });
 
+
+test("step-3 run (fix-vowels): a changed code line is not reported as removed; only docstring and comment lines are", () => {
+  const pi = fakePi(); installStepCards(pi, options({ AGENTBOX_CARDS: "step" }));
+  pi.fire("tool_result", { toolCallId: "v", toolName: "view_file", content: [{ type: "text", text: 'text.py: 3 lines\n1| def count_vowels(s):\n2|     """How many letters are vowels, in either case."""\n3|     return sum(1 for c in s if c in "aeiou")' }] }, ctx);
+  const r = pi.fire("tool_result", { toolCallId: "e", toolName: "replace_lines", input: { path: "text.py", start: 3, end: 3, new_text: '    return sum(1 for c in s if c.lower() in "aeiou")' }, content: [{ type: "text", text: "replaced lines 3-3" }] }, ctx);
+  assert.equal(r, undefined);
+  const d = pi.fire("tool_result", { toolCallId: "e2", toolName: "replace_lines", input: { path: "text.py", start: 2, end: 2, new_text: '    """Count vowels."""' }, content: [{ type: "text", text: "replaced lines 2-2" }] }, ctx);
+  assert.match(d.content.at(-1).text, /REMOVED from text\.py: """How many letters are vowels, in either case\."""/);
+});
+
+test("step-3 run (fix-vowels): once the tests pass, the notebook says finish now, not the old next step", () => {
+  const pi = fakePi(); installStepCards(pi, options({ AGENTBOX_CARDS: "step" }));
+  pi.state.goal = "fix count_vowels"; pi.state.next = "Fix count_vowels in text.py";
+  pi.fire("tool_result", { toolCallId: "t", toolName: "run_tests", content: [{ type: "text", text: OK }] }, ctx);
+  const nb = notebookText(pi.state);
+  assert.match(nb, /NEXT: the tests pass\. Reply now with a short summary/);
+  assert.doesNotMatch(nb, /NEXT STEP: Fix count_vowels/);
+});
+
+test("step-3 run (fix-vowels): tests failing after they passed show the passing version of the changed file", () => {
+  const pi = fakePi(); installStepCards(pi, options({ AGENTBOX_CARDS: "step" }));
+  pi.fire("tool_result", { toolCallId: "v", toolName: "view_file", content: [{ type: "text", text: 'text.py: 2 lines\n1| def f(s):\n2|     return s.lower()' }] }, ctx);
+  pi.fire("tool_result", { toolCallId: "t", toolName: "run_tests", content: [{ type: "text", text: OK }] }, ctx);
+  pi.fire("tool_result", { toolCallId: "c", toolName: "create_file", input: { path: "text.py", content: "def f(s):\n    return s.lower(\n" }, content: [{ type: "text", text: "wrote text.py" }] }, ctx);
+  const r = pi.fire("tool_result", { toolCallId: "t2", toolName: "run_tests", content: [{ type: "text", text: FAIL }] }, ctx);
+  const t = r.content.at(-1).text;
+  assert.match(t, /The tests passed before your last changes/);
+  assert.match(t, /text\.py when the tests passed:\n1\| def f\(s\):\n2\|     return s\.lower\(\)/);
+  assert.doesNotMatch(notebookText(pi.state), /Reply now with a short summary/);
+});

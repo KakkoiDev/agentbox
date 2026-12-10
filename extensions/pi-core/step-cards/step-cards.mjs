@@ -108,10 +108,11 @@ export function notebookText(s) {
   if (s.goal) out.push(`GOAL: ${s.goal}`);
   if (s.todo.length) out.push("TODO:", ...s.todo.map((t, i) => `[${t.done ? "x" : " "}] ${i + 1}. ${t.text}`));
   if (s.facts.length) out.push("FACTS:", ...s.facts.slice(-12).map((f) => `- (${f.verdict}) ${f.fact}`));
-  if (s.next) out.push(`NEXT STEP: ${s.next}`);
+  if (s.next && !s.passing) out.push(`NEXT STEP: ${s.next}`);
   if (s.card) out.push(`LAST CARD: HYPOTHESIS: ${s.card.hypothesis} | EXPECT: ${s.card.expect ?? "(none)"}`);
   if (!s.goal) out.push("NEXT: call plan with the goal and the todo list, then read the tests and run them.");
   else if (s.refuted >= 2) out.push("NEXT: two hypotheses in a row were wrong. Step back: re-read the requirement and the test for this item, list what you know for sure, and form a new hypothesis from those facts only.");
+  else if (s.step && s.passing) out.push("NEXT: the tests pass. Reply now with a short summary of what you changed. Change the code only if a todo item above is still not met.");
   else if (s.step) out.push("NEXT: call step with hypothesis, expect, tool and args.");
   else out.push("NEXT: the next tool call, with learned (what the output above showed), hypothesis and expect.");
   return out.join("\n");
@@ -198,14 +199,25 @@ export function installStepCards(pi, opts) {
       after = String(a.new_text ?? a.text ?? "").split("\n");
     } else return [];
     const keep = new Set(after.map((l) => l.trim()));
-    return before.map((l) => l.trim()).filter((l) => l && !keep.has(l));
+    // only lines that hold a spec (docstrings, comments): a changed code line is the fix itself (step-3 fix-vowels: each
+    // corrected line was reported as removed, with "put it back", and LFM went back and forth between the two)
+    const spec = (l) => /^("""|\'\'\'|#|\/\/)/.test(l) || /("""|\'\'\')\s*$/.test(l);
+    return before.map((l) => l.trim()).filter((l) => l && !keep.has(l) && spec(l));
   };
   const afterCall = (tool, a = {}, text = "") => {   // notes on what a call removed; then what is known of the file now
     const removed = removedBy(tool, a);
+    if (["create_file", "write", "replace_lines", "insert_lines", "edit"].includes(tool) && a.path) (s.changed ??= new Set()).add(a.path);
     if (tool === "create_file" || tool === "write") seen.set(a.path, new Map(String(a.content ?? "").split("\n").map((l, i) => [i + 1, l])));
     else remember(a.path ?? String(text).match(/^(\S+): \d+ lines/)?.[1], text);
-    if (tool === "replace_lines") seen.delete(a.path), remember(a.path, text);
-    return removed.length ? [`REMOVED from ${a.path}: ${removed.map((l) => `"${short(l, 120)}"`).join("; ")}. If a removed line held a requirement (a docstring, a comment, a rule), the code must still meet it: put it back or keep it on the todo.`] : [];
+    if (tool === "replace_lines" && seen.has(a.path)) {   // apply the replacement to what is known, then any lines it printed
+      const old = seen.get(a.path), start = Number(a.start), end = Number(a.end), add = String(a.new_text ?? a.text ?? "").split("\n");
+      const lines = new Map();
+      for (const [n, l] of old) if (n < start) lines.set(n, l); else if (n > end) lines.set(n - (end - start + 1) + add.length, l);
+      add.forEach((l, i) => lines.set(start + i, l));
+      seen.set(a.path, lines);
+      remember(a.path, text);
+    }
+    return removed.length ? [`REMOVED from ${a.path}: ${removed.map((l) => short(l, 120)).join("\n  ")}\nIf a removed line held a requirement (a docstring, a comment, a rule), the code must still meet it: put it back or keep it on the todo.`] : [];
   };
   // the names LFM guesses (pi's own tools, shell commands) when the real one is not the one it expects: ladder-1m step-1,
   // 71 calls to read, ls, find... while the tools were hidden
@@ -233,7 +245,18 @@ export function installStepCards(pi, opts) {
         verdict = match ? "confirmed" : "refuted";
         notes.push(match ? "MATCH: as you expected." : `SURPRISE: you expected the tests to ${wantPass ? "pass" : "fail"}; ${ts.pass ? `all ${ts.ran} pass` : `${ts.failed} of ${ts.ran} failed`}. Your hypothesis was wrong or incomplete: the output above shows why.`);
       }
-      if (ts.pass) notes.push("The tests pass. Mark the finished items with plan (done), then reply with a short summary.");
+      if (ts.pass) {
+        notes.push("The tests pass. Mark the finished items with plan (done), then reply with a short summary.");
+        s.passing = true; s.next = null;
+        s.good = new Map([...seen].map(([f, lines]) => [f, new Map(lines)]));   // the files as they were when the tests passed
+        s.changed = new Set();
+      } else if (s.passing || s.good) {
+        // step-3 fix-vowels: the tests passed, LFM kept editing, broke the file and ran out of time rewriting it
+        s.passing = false;
+        const files = [...(s.changed ?? [])].filter((f) => s.good?.has(f));
+        if (files.length) notes.push(`The tests passed before your last changes. Put back the passing version:\n${files.map((f) =>
+          `${f} when the tests passed:\n${[...s.good.get(f)].sort((a, b) => a[0] - b[0]).map(([n, l]) => `${n}| ${l}`).join("\n")}`).join("\n")}`);
+      }
       s.card = null;
     } else got = `${tool} ${short(text.split("\n")[0], 120)}`;
     s.facts.push({ verdict, fact: hyp && verdict !== "seen" ? `${hyp} -> ${got}` : got });
