@@ -5,7 +5,8 @@ import { resolve, isAbsolute, sep } from "node:path";
 // replace pi's read, edit and write. AGENTBOX_SMALL_TOOLS: auto (default, by model) | on (every model) | off.
 // AGENTBOX_LT: the lt binary (default ~/.local/share/agentbox-tools/lt; `go build -o <that> ./tools/lt`).
 import { execFile } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
@@ -51,18 +52,48 @@ export const TOOL_NAMES = TOOLS.map(t => t.name);
 const ALIASES = { path: ["file_path", "file", "filename", "filepath"], start: ["start_line", "from", "line"], end: ["end_line", "to"],
   after: ["after_line", "line"], new_text: ["text", "content", "new_content", "replacement", "newText"], content: ["text", "new_text"],
   text: ["pattern", "query", "search"] };
-export function prepare(name, raw) {
+const readText = (cwd, path) => { try { return readFileSync(resolve(cwd, String(path)), "utf8"); } catch { return null; } };
+
+export function prepare(name, raw, cwd = process.cwd()) {
   const tool = TOOLS.find(t => t.name === name);
   const a = raw && typeof raw === "object" ? { ...raw } : {};
   for (const key of Object.keys(tool?.parameters.properties ?? {})) {
     if (a[key] === undefined) for (const alt of ALIASES[key] ?? []) if (a[alt] !== undefined) { a[key] = a[alt]; delete a[alt]; break; }
     if (tool.parameters.properties[key].type === "integer" && typeof a[key] === "string" && /^\s*-?\d+\s*$/.test(a[key])) a[key] = Number(a[key]);
   }
+  // ladder-2m step-5 slug-two-files: replace_lines with end and new_text but no start, 14 times; new_text's first line,
+  // found in the file, is where it starts
+  if (name === "replace_lines" && a.start === undefined && a.path && typeof a.new_text === "string") {
+    const first = a.new_text.split("\n").find(l => l.trim())?.trim();
+    const lines = readText(cwd, a.path)?.split("\n") ?? [];
+    const at = first ? lines.findIndex(l => l.trim() === first) : -1;
+    if (at >= 0) a.start = at + 1;
+  }
   return a;
 }
 
+// what an edit would make of the file, to check it before writing
+function contentAfter(name, p, old) {
+  if (name === "create_file") return String(p.content ?? "");
+  if (old == null) return null;
+  const lines = old.split("\n"), add = String(p.new_text ?? "") === "" ? [] : String(p.new_text).replace(/\n$/, "").split("\n");
+  if (name === "replace_lines") { const a = Number(p.start), b = Number(p.end); if (!(a >= 1 && b >= a)) return null; lines.splice(a - 1, b - a + 1, ...add); return lines.join("\n"); }
+  if (name === "insert_lines") { lines.splice(Number(p.after) || 0, 0, ...add); return lines.join("\n"); }
+  return null;
+}
+// a Python syntax error in the text, as "line N: message", or "" when it compiles (or python3 is missing)
+export function pySyntaxError(text) {
+  try {
+    return execFileSync("python3", ["-c", "import ast,sys\ntry:\n ast.parse(sys.stdin.read())\nexcept SyntaxError as e:\n print(f'line {e.lineno}: {e.msg}')"],
+      { input: text, encoding: "utf8", timeout: 10_000 }).trim();
+  } catch { return ""; }
+}
+
 export function options(env = process.env) {
-  return { mode: (env.AGENTBOX_SMALL_TOOLS ?? "auto").trim(), lt: env.AGENTBOX_LT || join(homedir(), ".local/share/agentbox-tools/lt"), cards: env.AGENTBOX_CARDS === "1" };
+  return { mode: (env.AGENTBOX_SMALL_TOOLS ?? "auto").trim(), lt: env.AGENTBOX_LT || join(homedir(), ".local/share/agentbox-tools/lt"), cards: env.AGENTBOX_CARDS === "1",
+    // step mode (AGENTBOX_CARDS=step, an experiment): edits that would break a compiling file are refused, and the tests
+    // run after each edit
+    step: env.AGENTBOX_CARDS === "step" };
 }
 
 function runLt(lt, cwd, args, stdin, signal) {
@@ -91,9 +122,26 @@ export function installSmallTools(pi, opts = options()) {
       name: t.name, label: t.label, description: t.description, parameters: opts.cards ? withCard(t.parameters) : t.parameters, defaultActive: false,
       prepareArguments: raw => prepare(t.name, raw),
       async execute(_id, params, signal, _update, ctx) {
-        const p = prepare(t.name, params);
-        const r = await runLt(opts.lt, ctx?.cwd ?? process.cwd(), t.args(p), t.stdin?.(p), signal);
-        const text = r.out.length > LIMIT ? r.out.slice(0, LIMIT) + `\n[... ${r.out.length - LIMIT} more characters]` : r.out;
+        const cwd = ctx?.cwd ?? process.cwd();
+        const p = prepare(t.name, params, cwd);
+        const edit = ["create_file", "replace_lines", "insert_lines"].includes(t.name);
+        // ladder-2m step-5 slug-two-files: 12 rewrites of a 4-line file each broke its docstring's quoting; each was written,
+        // so the file never compiled again. A file that compiles is not overwritten with one that does not.
+        if (opts.step && edit && /\.py$/.test(String(p.path ?? ""))) {
+          const old = readText(cwd, p.path), next = old != null ? contentAfter(t.name, p, old) : null;
+          if (old != null && next != null && !pySyntaxError(old)) {
+            const err = pySyntaxError(next);
+            if (err) return { isError: true, content: [{ type: "text", text: `NOT written: ${p.path} would not compile (${err}). The file is unchanged and still compiles. Change only the lines that need it (replace_lines with the line numbers from view_file), and check the quotes and brackets of those lines.` }] };
+          }
+        }
+        const r = await runLt(opts.lt, cwd, t.args(p), t.stdin?.(p), signal);
+        let out = r.out;
+        if (opts.step && edit && r.ok) {   // the edit's result is what the tests say now
+          const tr = await runLt(opts.lt, cwd, ["test"], "", signal);
+          const tail = tr.out.trim().slice(-2500);
+          out = `${out.trim()}\n\nTests after this edit (run by the harness):\n${tail}`;
+        }
+        const text = out.length > LIMIT ? out.slice(0, LIMIT) + `\n[... ${out.length - LIMIT} more characters]` : out;
         return { content: [{ type: "text", text: text.trim() || "(no output)" }], details: { ok: r.ok }, ...(r.ok ? {} : { isError: true }) };
       },
     });

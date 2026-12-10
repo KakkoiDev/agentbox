@@ -123,3 +123,43 @@ test("cards-9 run: a cd to a folder above the task folder (or a cut-off prefix o
     assert.equal(ev.input.command, want, cmd);
   }
 });
+
+test("ladder-2m step-5 (slug-two-files): replace_lines without start finds it from new_text's first line", () => {
+  const dir = tempDir("st-");
+  writeFileSync(join(dir, "util.py"), 'def slugify(title):\n    """doc"""\n    keep = 1\n    return keep\n');
+  const p = prepare("replace_lines", { path: "util.py", end: 4, new_text: 'def slugify(title):\n    """doc"""\n    keep = 2\n    return keep' }, dir);
+  assert.equal(p.start, 1);
+  const q = prepare("replace_lines", { path: "util.py", end: 4, new_text: "    keep = 1\n    return keep + 1" }, dir);
+  assert.equal(q.start, 3);
+  assert.equal(prepare("replace_lines", { path: "util.py", end: 4, new_text: "nothing like it" }, dir).start, undefined);
+});
+
+test("step mode (slug-two-files: 12 writes broke the docstring): an edit that would break a file that compiles is not written", async () => {
+  const dir = tempDir("st-");
+  const good = 'def slugify(title):\n    """Lowercase words: "Hello  World!" -> "hello-world"."""\n    return title\n';
+  writeFileSync(join(dir, "util.py"), good);
+  const pi = fakePi(); installSmallTools(pi, options({ AGENTBOX_LT: LT, AGENTBOX_CARDS: "step" }));
+  const call = (name, args) => pi.tools[name].execute("id", args, undefined, undefined, { cwd: dir });
+  const r = await call("create_file", { path: "util.py", content: 'def slugify(title):\n    """Lowercase words: \\"Hello  World!" -> "hello-world"."""\n    return "-".join(title.split(\n' });
+  assert.equal(r.isError, true);
+  assert.match(r.content[0].text, /NOT written: util\.py would not compile/);
+  assert.match(r.content[0].text, /line 3/);
+  assert.match(r.content[0].text, /Change only the lines that need it/);
+  assert.equal(readFileSync(join(dir, "util.py"), "utf8"), good);
+  const ok = await call("replace_lines", { path: "util.py", start: 3, end: 3, new_text: '    return "-".join(title.split())' });
+  assert.notEqual(ok.isError, true);
+  assert.match(readFileSync(join(dir, "util.py"), "utf8"), /join\(title\.split\(\)\)/);
+});
+
+test("step mode: after an edit the tests run, and their result comes with the edit's", async () => {
+  const dir = tempDir("st-");
+  writeFileSync(join(dir, "calc.py"), "def add(a, b):\n    return a - b\n");
+  writeFileSync(join(dir, "test_calc.py"), "import unittest\nfrom calc import add\n\nclass T(unittest.TestCase):\n    def test_add(self):\n        self.assertEqual(add(2, 3), 5)\n");
+  const pi = fakePi(); installSmallTools(pi, options({ AGENTBOX_LT: LT, AGENTBOX_CARDS: "step" }));
+  const r = await pi.tools.replace_lines.execute("id", { path: "calc.py", start: 2, end: 2, new_text: "    return a + b" }, undefined, undefined, { cwd: dir });
+  assert.match(r.content[0].text, /replaced lines 2-2/);
+  assert.match(r.content[0].text, /Tests after this edit \(run by the harness\):[\s\S]*Ran 1 test[\s\S]*OK/);
+  const off = fakePi(); installSmallTools(off, options({ AGENTBOX_LT: LT }));
+  const r2 = await off.tools.replace_lines.execute("id", { path: "calc.py", start: 2, end: 2, new_text: "    return a - b" }, undefined, undefined, { cwd: dir });
+  assert.doesNotMatch(r2.content[0].text, /Tests after this edit/);
+});
