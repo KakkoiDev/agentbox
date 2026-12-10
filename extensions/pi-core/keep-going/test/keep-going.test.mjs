@@ -507,3 +507,44 @@ test("LFM: finishing right after a failing test run gets the run-the-tests note 
   pi.fire("message_end", { message: { role: "assistant", stopReason: "stop", content: [{ type: "text", text: "Two tests fail because remove raises." }] } });
   assert.equal(settle(pi).continue, true);
 });
+
+// 2026-12-10 ladder-1m write-greet: LFM began a JSON plan as its reply and never closed it (22,675 characters in 60 s,
+// "plan" and "analysis" again and again, then the task's time ran out). Such a reply is stopped once it repeats a plan key
+// (or passes 6,000 characters) and the turn is asked again with the text-call note.
+test("LFM: a JSON plan written as the reply that runs on is stopped and asked again", () => {
+  const sent = [];
+  const pi = fakePi(); pi.sendUserMessage = text => sent.push(text); pi.getActiveTools = () => ["view_file", "bash"];
+  installKeepGoing(pi, options({}));
+  pi.fire("before_agent_start", { systemPrompt: "base" }, ctx("lfm2.5:8b-a1b"));
+  const c = { abort() { this.aborted = true; } };
+  const text = delta => pi.fire("message_update", { assistantMessageEvent: { type: "text_delta", delta } }, c);
+  pi.fire("message_start", { message: { role: "assistant" } });
+  text('\n\n{\n  "plan": "First, list the files.",\n  "analysis": "We need greet.py.",\n');
+  assert.equal(c.aborted, undefined, "one plan is not a runaway");
+  text('  "plan": "We will run the tests."');
+  assert.equal(c.aborted, true);
+  pi.fire("message_end", { message: { role: "assistant", stopReason: "aborted", content: [{ type: "text", text: "{..." }] } });
+  pi.fire("agent_settled", { aborted: true });
+  assert.equal(sent.length, 1);
+  assert.match(sent[0], /^Your last reply was a tool call or a plan written as text/);
+  assert.match(sent[0], /view_file or bash/);
+  // a long reply that is prose, and other models: left alone
+  const c2 = { abort() { this.aborted = true; } };
+  pi.fire("message_start", { message: { role: "assistant" } });
+  pi.fire("message_update", { assistantMessageEvent: { type: "text_delta", delta: "Done. " + "plan: x. ".repeat(1000) } }, c2);
+  assert.equal(c2.aborted, undefined);
+  const other = fakePi(); installKeepGoing(other, options({})); other.fire("before_agent_start", { systemPrompt: "b" }, ctx("gpt-oss:20b"));
+  const c3 = { abort() { this.aborted = true; } };
+  other.fire("message_start", { message: { role: "assistant" } });
+  other.fire("message_update", { assistantMessageEvent: { type: "text_delta", delta: '{"plan": "a", "plan": "b"}' } }, c3);
+  assert.equal(c3.aborted, undefined);
+});
+
+test("LFM: a JSON reply past 6,000 characters is stopped", () => {
+  const pi = fakePi(); installKeepGoing(pi, options({}));
+  pi.fire("before_agent_start", { systemPrompt: "base" }, ctx("lfm2.5:8b-a1b"));
+  const c = { abort() { this.aborted = true; } };
+  pi.fire("message_start", { message: { role: "assistant" } });
+  pi.fire("message_update", { assistantMessageEvent: { type: "text_delta", delta: '{"analysis": "' + "x".repeat(6100) } }, c);
+  assert.equal(c.aborted, true);
+});

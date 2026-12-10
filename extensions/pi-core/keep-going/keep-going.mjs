@@ -344,6 +344,7 @@ const verifyNote = tools => tools?.has("run_tests") ? VERIFY_NUDGE.replace("Run 
 const TEST_RUN = /\b(unittest|pytest|py\.test)\b|\b(npm|yarn|pnpm|go|cargo)\s+test\b/;
 const WRITE_TOOLS = new Set(["write", "edit", "replace_lines", "insert_lines", "create_file"]);
 const VERIFY_NUDGES = 3;
+const RUNAWAY_CHARS = 6000;
 export const BASH_WRITE = /(^|[^0-9&>])>>?\s*(?!&|\/dev\/)[^\s|&;]|\btee\b|\bsed\s+(-\w*\s+)*-i|\b(cp|mv|touch|mkdir|patch)\s|\bopen\([^)]*['"][wa]/;
 
 export function rulesFor(model, opts = options()) {
@@ -362,6 +363,7 @@ export function installKeepGoing(pi, base = options(), { now = () => Date.now() 
   let lastText = "", lastCalled = false, profile = null, retries = 0, broken = 0, lastError = "", unchecked = false, verifies = 0;
   let lastStop = null, lastThinking = "", nudges = 0, calls = 0, wrote = false, drafts = 0;
   let turnStart = null, acting = false, streamed = "", cut = false, resending = false, savedLevel = null;
+  let replyText = "", runaway = false;   // LFM: the reply streamed so far, and whether it was stopped as a runaway JSON plan
   const restoreLevel = () => {
     if (savedLevel === null) return;
     try { pi.setThinkingLevel?.(savedLevel); } catch {}
@@ -385,11 +387,23 @@ export function installKeepGoing(pi, base = options(), { now = () => Date.now() 
   // The turn-time cut: a turn that has streamed only thinking for opts.turnMs is aborted (agent_settled sends the note).
   pi.on("message_start", event => {
     if (event?.message?.role !== "assistant") return;
-    turnStart = now(); acting = false; streamed = "";
+    turnStart = now(); acting = false; streamed = ""; replyText = "";
   });
   pi.on("message_update", (event, ctx) => {
     const s = event?.assistantMessageEvent;
     if (!s || cut || turnStart === null) return;
+    // 2026-12-10 ladder-1m: LFM's reply was a JSON plan that never closed (22,675 characters in 60 s)
+    if (profile?.jsonCommands && s.type === "text_delta" && typeof s.delta === "string" && retries < opts.textRetries) {
+      replyText += s.delta;
+      const t = replyText.trimStart();
+      if (t.startsWith("{") && (t.length > RUNAWAY_CHARS ||
+          (t.match(/"plan"\s*:/g) || []).length >= 2 || (t.match(/"analysis"\s*:/g) || []).length >= 2)) {
+        cut = true; runaway = true;
+        traceDecision("keep-going", "runaway_json_cut", { chars: t.length });
+        try { ctx?.abort?.(); } catch {}
+        return;
+      }
+    }
     if (s.type === "thinking_delta" && typeof s.delta === "string") {
       if (opts.carry > 0) streamed = (streamed + s.delta).slice(-opts.carry);
     } else if (/^(toolcall|text)_/.test(s.type || "")) acting = true;
@@ -401,7 +415,14 @@ export function installKeepGoing(pi, base = options(), { now = () => Date.now() 
   pi.on("agent_settled", event => {
     if (!cut) return;
     cut = false; turnStart = null;
-    if (budgetStopped() || !event?.aborted) return;
+    if (budgetStopped() || !event?.aborted) { runaway = false; return; }
+    if (runaway) {
+      runaway = false; retries++; lastStop = null; resending = true;
+      const content = textCallNudge(activeTools() && [...activeTools()]);
+      traceDecision("keep-going", "resume", { retries, content });
+      pi.sendUserMessage?.(content);
+      return;
+    }
     nudges++; lastStop = null; resending = true;
     if (opts.cutThinking && savedLevel === null) {
       try {
