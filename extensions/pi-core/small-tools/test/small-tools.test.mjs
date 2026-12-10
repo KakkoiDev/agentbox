@@ -73,6 +73,9 @@ test("a failed bash command that cd'd out of the task folder is told where the t
   const ev = cmd => ({ toolName: "bash", isError: true, input: { command: cmd }, content: [{ type: "text", text: "PermissionError" }] });
   const r = pi.fire("tool_result", ev("cd /r/task && python3 -c 'import cache'"), ctx("lfm2.5:8b-a1b", "/r/task/workspace"));
   assert.match(r.content.at(-1).text, /task folder is \/r\/task\/workspace/);
+  // ladder-3m lru-cache: the cd on its own line of a multi-line command
+  const r2 = pi.fire("tool_result", ev("pwd\nls -la\ncd /r/task\ncat > lru.py << 'EOF'\nx\nEOF"), ctx("lfm2.5:8b-a1b", "/r/task/workspace"));
+  assert.match(r2.content.at(-1).text, /task folder is \/r\/task\/workspace/);
   // inside the folder, a relative cd, or a command that worked: nothing added
   assert.equal(pi.fire("tool_result", ev("cd /r/task/workspace/pkg && ls"), ctx("lfm2.5:8b-a1b", "/r/task/workspace")), undefined);
   assert.equal(pi.fire("tool_result", ev("cd pkg && ls"), ctx("lfm2.5:8b-a1b", "/r/task/workspace")), undefined);

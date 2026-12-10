@@ -99,7 +99,7 @@ export function installSmallTools(pi, opts = options()) {
   pi.on("tool_result", (event, ctx) => {
     if (!on || event?.toolName !== "bash" || !event.isError || !ctx?.cwd) return undefined;
     const root = resolve(ctx.cwd);
-    const out = [...String(event?.input?.command ?? "").matchAll(/(?:^|[;&|]\s*)cd\s+("[^"]+"|'[^']+'|[^\s;&|]+)/g)]
+    const out = [...String(event?.input?.command ?? "").matchAll(/(?:^|[;&|\n]\s*)cd\s+("[^"]+"|'[^']+'|[^\s;&|]+)/g)]
       .map(m => m[1].replace(/^["']|["']$/g, "")).filter(d => isAbsolute(d) && !(resolve(d) + sep).startsWith(root + sep));
     if (!out.length) return undefined;
     return { content: [...(event.content || []), { type: "text", text: `\n(This command cd'd to ${out[0]}, outside the task folder. The task folder is ${root}: run commands there, with paths relative to it.)` }] };
