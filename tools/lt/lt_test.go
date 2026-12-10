@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -174,5 +175,43 @@ func TestTestRunStopsAtItsTimeLimit(t *testing.T) {
 	out, code := run(t, root, "", "test")
 	if code == 0 || time.Since(start) > 10*time.Second || !strings.Contains(out, "did not finish in 2 s") || !strings.Contains(out, "test_hang") {
 		t.Fatalf("code %d after %s: %q", code, time.Since(start), out)
+	}
+}
+
+// ladder-2m cart-two-bugs: replace_lines 8-9 dropped the "def total_cents" line, leaving "return" outside a function;
+// ast.parse accepts that, so no warning came and LFM spent its next turns confused. compile() reports it.
+func TestEditThatLeavesReturnOutsideAFunctionIsReported(t *testing.T) {
+	root := setup(t, map[string]string{"cart.py": "class Cart:\n    def total(self):\n        return 1\n"})
+	out, _ := run(t, root, "        return 2\n", "replace", "cart.py", "2", "3")
+	if !strings.Contains(out, "syntax error now in this file") || !strings.Contains(out, "outside function") {
+		t.Fatalf("%q", out)
+	}
+}
+
+// ladder-2m slug-two-files: LFM replaced lines 1-4 of a file that had grown, leaving its old "return keep" lines below the
+// new ones; the reply showed only the changed region, so it never saw them. A short file is shown whole after an edit.
+func TestEditShowsAShortFileWhole(t *testing.T) {
+	body := ""
+	for i := 1; i <= 20; i++ {
+		body += fmt.Sprintf("x%d = %d\n", i, i)
+	}
+	root := setup(t, map[string]string{"a.py": body})
+	out, _ := run(t, root, "y = 0\n", "replace", "a.py", "1", "1")
+	if !strings.Contains(out, "20| x20 = 20") || !strings.Contains(out, " 1| y = 0") {
+		t.Fatalf("%q", out)
+	}
+	out, _ = run(t, root, "z = 0\n", "insert", "a.py", "0")
+	if !strings.Contains(out, "21| x20 = 20") {
+		t.Fatalf("%q", out)
+	}
+}
+
+// ladder-2m slug-two-files (20 s thinking cut): twice after being told to act, LFM "replaced" report.py lines 1-5 with the
+// same 5 lines. An edit that changes nothing says so.
+func TestReplaceWithTheSameLinesSaysNothingChanged(t *testing.T) {
+	root := setup(t, map[string]string{"r.py": "a = 1\nb = 2\n"})
+	out, code := run(t, root, "a = 1\nb = 2\n", "replace", "r.py", "1", "2")
+	if code == 0 || !strings.Contains(out, "nothing changed") {
+		t.Fatalf("code %d %q", code, out)
 	}
 }

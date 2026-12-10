@@ -96,10 +96,13 @@ func Run(root string, args []string, stdin io.Reader, out io.Writer) (code int) 
 			fail("lines %d-%d do not exist: %s has %d lines (use start <= end, both between 1 and %d)", start, end, rel(root, p), len(lines), len(lines))
 		}
 		repl := stdinLines(stdin)
+		if strings.Join(repl, "\n") == strings.Join(lines[start-1:end], "\n") {
+			fail("nothing changed: the new text is the same as lines %d-%d of %s. Write the corrected lines", start, end, rel(root, p))
+		}
 		lines = append(append(append([]string{}, lines[:start-1]...), repl...), lines[end:]...)
 		writeLines(p, lines)
 		fmt.Fprintf(out, "replaced lines %d-%d of %s with %d lines. Now:\n", start, end, rel(root, p), len(repl))
-		printLines(out, lines, start-3, start+len(repl)+2)
+		printEdited(out, lines, start-3, start+len(repl)+2)
 		check(out, p)
 	case "insert":
 		need(2, "PATH AFTER  (new lines on stdin)")
@@ -113,7 +116,7 @@ func Run(root string, args []string, stdin io.Reader, out io.Writer) (code int) 
 		lines = append(append(append([]string{}, lines[:after]...), add...), lines[after:]...)
 		writeLines(p, lines)
 		fmt.Fprintf(out, "inserted %d lines after line %d of %s. Now:\n", len(add), after, rel(root, p))
-		printLines(out, lines, after-2, after+len(add)+2)
+		printEdited(out, lines, after-2, after+len(add)+2)
 		check(out, p)
 	case "create":
 		need(1, "PATH  (content on stdin)")
@@ -351,6 +354,17 @@ func writeLines(p string, lines []string) {
 	}
 }
 
+// printEdited shows the file after an edit: whole when it is short (ladder-2m: LFM missed old lines left below its new
+// ones), else the changed region with a little context.
+func printEdited(out io.Writer, lines []string, start, end int) {
+	if len(lines) <= wholeMax {
+		start, end = 1, len(lines)
+	}
+	printLines(out, lines, start, end)
+}
+
+const wholeMax = 80
+
 func printLines(out io.Writer, lines []string, start, end int) {
 	if start < 1 {
 		start = 1
@@ -377,7 +391,7 @@ func check(out io.Writer, p string) {
 	if !strings.HasSuffix(p, ".py") {
 		return
 	}
-	c := exec.Command("python3", "-c", "import ast,sys\ntry: ast.parse(open(sys.argv[1]).read())\nexcept SyntaxError as e: print(f'line {e.lineno}: {e.msg}'); sys.exit(1)", p)
+	c := exec.Command("python3", "-c", "import sys\ntry: compile(open(sys.argv[1]).read(), sys.argv[1], 'exec', dont_inherit=True)\nexcept SyntaxError as e: print(f'line {e.lineno}: {e.msg}'); sys.exit(1)", p)
 	if b, err := c.Output(); err != nil {
 		fmt.Fprintf(out, "syntax error now in this file, %s", b)
 	}
