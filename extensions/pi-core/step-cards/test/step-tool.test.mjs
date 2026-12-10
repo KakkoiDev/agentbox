@@ -117,13 +117,18 @@ test("step-2 run (write-greet): when a call rewrites a file, the harness shows t
   assert.match(t, /requirement/);
 });
 
-test("step-2 run (write-greet): a todo of actions (list files, run tests) is sent back: the todo is the requirements", async () => {
+test("step-6 run (slug-two-files: 51 refusals in a row, 158 plan calls): a todo of actions is accepted, never refused", async () => {
   const pi = fakePi(); installStepCards(pi, options({ AGENTBOX_CARDS: "step" }));
-  const r = await pi.tools.plan.execute("p", { goal: "implement greet", todo: ["List files in the current directory", "Read the test file", "Implement greet", "Run tests to verify they pass", "Provide summary of changes"] });
-  assert.match(r.content[0].text, /These are actions, not requirements/);
-  assert.equal(pi.state.todo.length, 0, "not kept");
-  const ok = await pi.tools.plan.execute("p2", { goal: "implement greet", todo: ["greet('Ada') returns 'Hello, Ada!'", "an empty name returns 'Hello, world!'"] });
-  assert.match(ok.content[0].text, /\[ \] 2\. an empty name/);
+  const r = await pi.tools.plan.execute("p", { goal: "implement greet", todo: ["List files in the current directory", "Read the test file", "Run tests to verify they pass"] });
+  assert.doesNotMatch(r.content[0].text, /not requirements/);
+  assert.equal(pi.state.todo.length, 3);
+});
+
+test("step-6 run: goal given as an object (84 'goal: must be string') is taken as text", async () => {
+  const pi = fakePi(); installStepCards(pi, options({ AGENTBOX_CARDS: "step" }));
+  assert.equal(pi.tools.plan.parameters.properties.goal.type, undefined);
+  await pi.tools.plan.execute("p", { goal: { goal: "fix slugify", steps: ["a"] }, todo: ["x"] });
+  assert.match(pi.state.goal, /fix slugify/);
 });
 
 test("step-1 run (71 made-up tool names): the other tools stay declared; step hides nothing", () => {

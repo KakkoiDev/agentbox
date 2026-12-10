@@ -160,24 +160,21 @@ export function installStepCards(pi, opts) {
     description: "Set the goal and the todo list (first call), or mark items done by number. Returns the notebook: goal, todo state, facts learned.",
     promptSnippet: "Set the goal and todo list; mark items done",
     parameters: { type: "object", properties: {
-      goal: { type: "string", description: "The task in one sentence (first call)" },
+      goal: { description: "The task in one sentence (first call)" },   // no type: step-6, 84 goals sent as objects
       // no types on todo and done: LFM sends done as a number or a string as often as a list (ladder-1m cards-7: 9 refused)
       todo: { description: "Each requirement, one per item (first call): a list of strings" },
       done: { description: "Numbers of the items now finished: a list, or one number" } } },
-    async execute(_id, p) {
+    async execute(_id, p0) {
+      const p = { ...(p0 ?? {}) };
+      if (p.goal != null && typeof p.goal !== "string") p.goal = typeof p.goal === "object" ? String(p.goal.goal ?? p.goal.text ?? JSON.stringify(p.goal)) : String(p.goal);
       // LFM calls plan again and again with its next step as the goal (ladder-1m cards-9: 4-5 plan calls a task, ~3 s
       // each): the goal stays the first one; a later goal is the next step, and the answer is short: act
       const real = (d) => d != null && d !== "" && Number(d) !== 0;   // cards-14: "done": 0 meant nothing done
       const noDone = !(Array.isArray(p?.done) ? p.done.some(real) : real(p?.done));
       const todoIn = Array.isArray(p?.todo) ? p.todo : typeof p?.todo === "string" ? p.todo.split(/\n|;\s*/) : [];
       const itemsIn = todoIn.map((t) => String(t).replace(/^\s*([-*]|\d+[.)])\s*/, "").trim()).filter(Boolean);
-      // step-2 write-greet: the todo was actions (list files, read the test, run tests, provide summary), so the docstring's
-      // second requirement was never on it
-      const ACTION = /^(list|find|locate|read|view|open|examine|look|explore|check|run|verify|test|provide|write a summary|summari[sz]e|implement|fix|identify|understand|see|inspect|start|first|then|finally)\b/i;
-      if (opts.step && !s.todo.length && itemsIn.length && itemsIn.filter((t) => ACTION.test(t)).length * 2 >= itemsIn.length) {
-        if (p?.goal && !s.goal) s.goal = String(p.goal);
-        return { content: [{ type: "text", text: `These are actions, not requirements. The todo is what the finished code must do: one item per behaviour, taken from the task, the docstrings and the tests, also behaviour no test checks (for example: "add(2, 3) returns 5", "an empty list returns None"). Read the file and the test if you have not, then call plan again with those.` }] };
-      }
+      // step-2 sent a todo of actions back for requirements; step-6: LFM could not write one and resent the same list 51
+      // times (158 plan calls, slug-two-files timed out). The spec comes from the files instead (SPEC); the todo is accepted.
       const again = s.goal && noDone && !(itemsIn.length && !s.todo.length);   // cards-10: it re-sent goal and todo every time
       if (again) {
         if (p?.goal) s.next = String(p.goal);
