@@ -4,6 +4,7 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { add, next, cancel, requeue, listing, locked, load } from "../lib/queue.mjs";
+import { tempDir } from "./temp-dir.mjs";
 
 const q0 = () => ({ next: 1, entries: [] });
 const t = (q, after = []) => add(q, { dir: "/p", request: `task ${q.next}`, after });
@@ -71,7 +72,7 @@ test("the listing shows what runs, what waits and on what", () => {
 });
 
 test("locked changes are saved", () => {
-  const f = join(mkdtempSync(join(tmpdir(), "abq-")), "queue.json");
+  const f = join(tempDir("abq-"), "queue.json");
   locked(f, (q) => t(q));
   locked(f, (q) => t(q, [1]));
   assert.deepEqual(load(f).entries.map((e) => [e.id, e.after]), [[1, []], [2, [1]]]);

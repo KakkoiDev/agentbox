@@ -1,9 +1,14 @@
+import { rmSync } from "node:fs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { installLocalModelGuard, options, listFolder, profileFor } from "../guard.mjs";
 import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+// temp folders removed when the tests exit (they piled up in /tmp: agentbox test/temp-dir.mjs)
+const tmpMade = [];
+process.on("exit", () => { for (const d of tmpMade) try { rmSync(d, { recursive: true, force: true }); } catch {} });
+const tempDir = (prefix) => { const d = mkdtempSync(join(tmpdir(), prefix)); tmpMade.push(d); return d; };
 
 function fakePi({ tools = ["bash", "read", "edit", "write"], thinking = "off" } = {}) {
   const handlers = {}, sent = [], entries = [];
@@ -189,7 +194,7 @@ test("gpt-oss: no reasoning_effort by default; PI_GUARD_GPT_OSS_EFFORT opts in w
 });
 
 test("listFolder lists files with folders indented, skipping hidden and build folders, within a limit", () => {
-  const dir = mkdtempSync(join(tmpdir(), "guard-ls-"));
+  const dir = tempDir("guard-ls-");
   mkdirSync(join(dir, "bank")); mkdirSync(join(dir, ".git")); mkdirSync(join(dir, "__pycache__"));
   writeFileSync(join(dir, "bank", "ledger.py"), ""); writeFileSync(join(dir, "test_bank.py"), ""); writeFileSync(join(dir, ".env"), "");
   assert.equal(listFolder(dir), "bank/\n  ledger.py\ntest_bank.py");
@@ -197,7 +202,7 @@ test("listFolder lists files with folders indented, skipping hidden and build fo
 });
 
 test("gpt-oss gets the working folder in the system prompt; other models only with PI_GUARD_LIST_FILES=on", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "guard-sp-"));
+  const dir = tempDir("guard-sp-");
   writeFileSync(join(dir, "words.py"), "");
   const run = async (o, model) => { const { pi, emit } = fakePi(); installLocalModelGuard(pi, o);
     return emit("before_agent_start", { prompt: "x", systemPrompt: "BASE" }, { ...ctx, cwd: dir, model: { provider: "ollama", id: model } }); };

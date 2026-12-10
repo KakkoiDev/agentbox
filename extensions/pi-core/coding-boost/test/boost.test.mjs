@@ -1,9 +1,14 @@
+import { rmSync } from "node:fs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { installCodingBoost, options, isTestRun, testOutcome, chooseGuides, loadGuides, closestText, stuckPattern, isSpeedRequest, profileFor, PERF_PROMPT } from "../boost.mjs";
+// temp folders removed when the tests exit (they piled up in /tmp: agentbox test/temp-dir.mjs)
+const tmpMade = [];
+process.on("exit", () => { for (const d of tmpMade) try { rmSync(d, { recursive: true, force: true }); } catch {} });
+const tempDir = (prefix) => { const d = mkdtempSync(join(tmpdir(), prefix)); tmpMade.push(d); return d; };
 
 function fakePi() {
   const handlers = {}, entries = [];
@@ -19,7 +24,7 @@ function fakePi() {
   };
   return { pi, emit, entries };
 }
-const cwd = mkdtempSync(join(tmpdir(), "coding-boost-"));
+const cwd = tempDir("coding-boost-");
 const ctx = { cwd, model: { provider: "ollama", id: "qwen3.8:27b-mlx" } };
 const opts = options({});
 const ok = text => [{ type: "text", text }];
@@ -212,7 +217,7 @@ test("gpt-oss: an unchanged re-read is noted, a changed file is not", async () =
 });
 
 test("gpt-oss: the closest current text comes with the first failed edit", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "coding-boost-gpt-"));
+  const dir = tempDir("coding-boost-gpt-");
   writeFileSync(join(dir, "m.py"), "def f(x):\n    return x + 1\n");
   const c = { ...gptCtx, cwd: dir };
   const fail = (o, context) => { const { pi, emit } = fakePi(); installCodingBoost(pi, o);

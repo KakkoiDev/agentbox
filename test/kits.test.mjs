@@ -5,17 +5,18 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { tempDir } from "./temp-dir.mjs";
 
 const put = (root, files) => { for (const [f, t] of Object.entries(files)) { mkdirSync(dirname(join(root, f)), { recursive: true }); writeFileSync(join(root, f), t); } };
 const git = (cwd, ...a) => execFileSync("git", ["-C", cwd, "-c", "user.name=t", "-c", "user.email=t@t", ...a], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
 
 // KITS_DIR is read when the module loads: point it at a temporary folder first
-const KITS = mkdtempSync(join(tmpdir(), "agentbox-kits-"));
+const KITS = tempDir("agentbox-kits-");
 process.env.AGENTBOX_KITS_DIR = KITS;
 const { sourceOf, sync, buildIndex, search } = await import("../lib/kits.mjs");
 
 test("sourceOf: the branch from the local checkout, else from GitHub, else the checkout's HEAD", () => {
-  const code = mkdtempSync(join(tmpdir(), "code-"));
+  const code = tempDir("code-");
   mkdirSync(join(code, "test-core/.git"), { recursive: true });
   const kit = { name: "test-core", repo: "KakkoiDev/test-core" }, gh = "https://github.com/KakkoiDev/test-core.git";
   assert.deepEqual(sourceOf(kit, { codeDir: code, ref: "", has: () => true }), { src: join(code, "test-core"), ref: null });
@@ -28,7 +29,7 @@ test("sourceOf: the branch from the local checkout, else from GitHub, else the c
 });
 
 test("sync with a ref: the branch where the local checkout has it, HEAD elsewhere; the index names the ref", () => {
-  const code = mkdtempSync(join(tmpdir(), "code-"));
+  const code = tempDir("code-");
   const repo = join(code, "pi-local-harness");
   put(repo, { "kit/libraries.json": JSON.stringify({ libraries: [] }), "README.md": "# Pi" });
   git(repo, "init", "-q", "-b", "main"); git(repo, "add", "-A"); git(repo, "commit", "-q", "-m", "main");

@@ -1,11 +1,16 @@
+import { rmSync } from "node:fs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { options, searchRoots, blocked, installStayInside } from "../stay-inside.mjs";
+// temp folders removed when the tests exit (they piled up in /tmp: agentbox test/temp-dir.mjs)
+const tmpMade = [];
+process.on("exit", () => { for (const d of tmpMade) try { rmSync(d, { recursive: true, force: true }); } catch {} });
+const tempDir = (prefix) => { const d = mkdtempSync(join(tmpdir(), prefix)); tmpMade.push(d); return d; };
 
-const ws = mkdtempSync(join(tmpdir(), "si-")); mkdirSync(join(ws, "budget"));
+const ws = tempDir("si-"); mkdirSync(join(ws, "budget"));
 const opts = options({ HOME: ws }, ws);
 const bash = command => blocked({ toolName: "bash", input: { command } }, opts);
 
@@ -50,6 +55,7 @@ test("the hook blocks with the note", () => {
 // file access outside the task's folder now says where the files are.
 import { writeFileSync } from "node:fs";
 import { wrongPlace } from "../stay-inside.mjs";
+
 
 test("a failed access one folder up says where the task's files are", () => {
   writeFileSync(join(ws, "cache.py"), "x");

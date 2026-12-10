@@ -37,7 +37,7 @@ test("no inherited credentials and fixed inference model",()=>{
   assert.throws(()=>upstreamPort("http://example.org"));
 });
 test("relay only reaches fixed loopback chat endpoint and refuses symlinks",async t=>{
-  const root=mkdtempSync(join(tmpdir(),"ab-relay-")),requests=join(root,"in"),responses=join(root,"out");
+  const root=tempDir("ab-relay-"),requests=join(root,"in"),responses=join(root,"out");
   mkdirSync(requests);mkdirSync(responses);t.after(()=>rmSync(root,{recursive:true,force:true}));
   const id="a".repeat(32),bad="b".repeat(32);let count=0;
   writeFileSync(join(root,"outside"),JSON.stringify({model:"test",messages:[]}));
@@ -101,6 +101,7 @@ test("paths with spaces and Unicode are mounted as one argument each",()=>{
 // 2026-12-09, a real Apple Container VM: the ".end" marker is visible before the response's last bytes (160-370 ms).
 // The guest ended the stream at the marker, so every response was cut and pi reported "terminated".
 import {streamResponse} from "../lib/relay-stream.mjs";
+import { tempDir } from "./temp-dir.mjs";
 function lateFs(body,{hiddenReads=5,endOk=true,endBytes}={}){
   let reads=0;
   return {openSync:()=>3,closeSync:()=>{},existsSync:p=>p.endsWith(".end"),

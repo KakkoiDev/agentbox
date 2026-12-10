@@ -6,6 +6,7 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFil
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createBroker, serveBroker, ask, repoOf } from "../lib/github-broker.mjs";
+import { tempDir } from "./temp-dir.mjs";
 
 const FAKE = `#!/usr/bin/env node
 const fs = require("fs"), path = require("path");
@@ -32,7 +33,7 @@ process.stderr.write("fake " + tool + ": unexpected " + line + "\\n"); process.e
 `;
 
 function setup(state) {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), "gh-broker-")));
+  const root = realpathSync(tempDir("gh-broker-"));
   const bin = join(root, "bin"), work = join(root, "work"), other = join(root, "other");
   for (const d of [bin, work, other]) mkdirSync(d);
   for (const t of ["git", "gh"]) { writeFileSync(join(bin, t), FAKE); chmodSync(join(bin, t), 0o755); }

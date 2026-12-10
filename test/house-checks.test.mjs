@@ -7,10 +7,11 @@ import { dirname, join } from "node:path";
 import { houseChecks, checkCmd, report, blank, RULES } from "../lib/house-checks.mjs";
 import { detect } from "../lib/stack.mjs";
 import { runChecks, build } from "../lib/build.mjs";
+import { tempDir } from "./temp-dir.mjs";
 
 const put = (root, files) => { for (const [f, t] of Object.entries(files)) { mkdirSync(dirname(join(root, f)), { recursive: true }); writeFileSync(join(root, f), t); } };
 function project(files, stack = "web") {
-  const dir = mkdtempSync(join(tmpdir(), "house-"));
+  const dir = tempDir("house-");
   put(dir, { ...(stack ? { ".agentbox/stack.json": JSON.stringify({ stack }) } : {}), ...files });
   return dir;
 }

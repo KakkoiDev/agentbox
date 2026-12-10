@@ -7,13 +7,14 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { newProject, newCmd, titleOf } from "../lib/new.mjs";
 import { detect } from "../lib/stack.mjs";
+import { tempDir } from "./temp-dir.mjs";
 
 const put = (root, files) => { for (const [f, t] of Object.entries(files)) { mkdirSync(dirname(join(root, f)), { recursive: true }); writeFileSync(join(root, f), t); } };
 const read = (p) => readFileSync(p, "utf8");
 
 /** A kits dir with pi-local-harness/kit: starters.json, a web and a static starter, test-core, htmx, Basecoat. */
 function fakeKits() {
-  const kits = mkdtempSync(join(tmpdir(), "agentbox-kits-"));
+  const kits = tempDir("agentbox-kits-");
   const kit = join(kits, "pi-local-harness/kit");
   put(kit, {
     "starters.json": JSON.stringify({
@@ -61,7 +62,7 @@ function fakeKits() {
   return kits;
 }
 
-const target = (name = "my-shop") => join(mkdtempSync(join(tmpdir(), "agentbox-new-")), name);
+const target = (name = "my-shop") => join(tempDir("agentbox-new-"), name);
 
 test("new web: the skeleton without the sample, the name applied, the stack marked, a first commit", () => {
   const kits = fakeKits(), dir = target();

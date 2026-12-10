@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execFileSync } from "node:child_process";
 import { validatePlan, validateSettings, normalizeResult, evaluatePair, mutationOptions, chooseMutation, initCampaign, propose, archiveStatus, selectFinalist, runEvaluation } from "../lib/evolution.mjs";
+import { tempDir } from "./temp-dir.mjs";
 
 const plan={evaluator:"/research/agentbench",evaluator_commit:"a".repeat(40),model:"ollama/test:latest",
   development:{bench:"agentic-v1",tasks:["a","b","c"]},holdout:{bench:"agentic-v2",tasks:["x","y","z"]},
@@ -48,7 +49,7 @@ test("archive selection branches from evaluated parents without repeating config
 });
 
 test("campaign archive preserves lineage, limits, and refuses unverified promotion", async t=>{
-  const tmp=realpathSync(mkdtempSync(join(tmpdir(),"evolution-test-")));
+  const tmp=realpathSync(tempDir("evolution-test-"));
   t.after(()=>rmSync(tmp,{recursive:true,force:true}));
   const evaluator=join(tmp,"evaluator"),harness=join(tmp,"harness"),archive=join(tmp,"archive");
   mkdirSync(evaluator);mkdirSync(harness);

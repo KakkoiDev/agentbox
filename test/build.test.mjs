@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { build, lastJson, order, planProblems, isTest, changes, snapshot, restore, reuseProblems, newDependencies, chosen, buildOpts } from "../lib/build.mjs";
 import { detect, policy } from "../lib/stack.mjs";
+import { tempDir } from "./temp-dir.mjs";
 
 const REUSE = { needs: [{ need: "add numbers", searched: ["kit_search: add numbers", "prior_art: add numbers python"],
   candidates: [], choice: { kind: "write", name: "mathx.add", why: "a one-line function; no library needed" } }] };
@@ -22,7 +23,7 @@ const TESTS = {
 const CODE = { t1: "def add(a, b):\n    return a + b\n", t2: "def mul(a, b):\n    return a * b\n", t3: "def neg(a):\n    return -a\n" };
 
 function project() {
-  const dir = mkdtempSync(join(tmpdir(), "agentbox-build-"));
+  const dir = tempDir("agentbox-build-");
   writeFileSync(join(dir, "mathx.py"), "");
   return dir;
 }
@@ -180,7 +181,7 @@ test("helpers: lastJson, order, planProblems, isTest", () => {
 });
 
 test("snapshot, changes, restore", () => {
-  const dir = project(), snap = mkdtempSync(join(tmpdir(), "snap-"));
+  const dir = project(), snap = tempDir("snap-");
   snapshot(dir, snap);
   writeFileSync(join(dir, "new.py"), "x");
   writeFileSync(join(dir, "mathx.py"), "changed");
@@ -274,7 +275,7 @@ test("green: the project's own check that passed before must still pass", async 
 });
 
 test("newDependencies: package.json, requirements and pyproject", () => {
-  const a = mkdtempSync(join(tmpdir(), "deps-a-")), b = mkdtempSync(join(tmpdir(), "deps-b-"));
+  const a = tempDir("deps-a-"), b = tempDir("deps-b-");
   writeFileSync(join(a, "package.json"), JSON.stringify({ dependencies: { htmx: "1" } }));
   writeFileSync(join(b, "package.json"), JSON.stringify({ dependencies: { htmx: "1", "lodash": "4" } }));
   writeFileSync(join(b, "pyproject.toml"), '[project]\ndependencies = ["fastapi>=0.1", "toolz"]\n');
@@ -282,17 +283,17 @@ test("newDependencies: package.json, requirements and pyproject", () => {
 });
 
 test("stack: new, house stack, legacy; the rules differ", () => {
-  const empty = mkdtempSync(join(tmpdir(), "stack-new-"));
+  const empty = tempDir("stack-new-");
   writeFileSync(join(empty, "README.md"), "# idea\n");
   assert.equal(detect(empty).kind, "new");
-  const web = mkdtempSync(join(tmpdir(), "stack-web-"));
+  const web = tempDir("stack-web-");
   mkdirSync(join(web, "app/templates"), { recursive: true });
   writeFileSync(join(web, "app/main.py"), "from fastapi import FastAPI\n");
   writeFileSync(join(web, "app/templates/index.html"), '<button hx-post="/add">Add</button>');
   writeFileSync(join(web, "pyproject.toml"), '[project]\ndependencies = ["fastapi"]\n');
   const w = detect(web);
   assert.equal(w.kind, "kit"); assert.equal(w.stack, "web");
-  const legacy = mkdtempSync(join(tmpdir(), "stack-legacy-"));
+  const legacy = tempDir("stack-legacy-");
   writeFileSync(join(legacy, "package.json"), JSON.stringify({ dependencies: { react: "19" }, scripts: { test: "vitest", lint: "eslint ." } }));
   mkdirSync(join(legacy, "src")); writeFileSync(join(legacy, "src/App.jsx"), "export default () => null\n");
   const l = detect(legacy);

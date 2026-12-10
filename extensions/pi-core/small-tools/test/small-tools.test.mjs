@@ -1,3 +1,4 @@
+import { rmSync } from "node:fs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, writeFileSync, readFileSync, existsSync } from "node:fs";
@@ -5,8 +6,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execFileSync } from "node:child_process";
 import { installSmallTools, options, TOOL_NAMES, prepare } from "../small-tools.mjs";
+// temp folders removed when the tests exit (they piled up in /tmp: agentbox test/temp-dir.mjs)
+const tmpMade = [];
+process.on("exit", () => { for (const d of tmpMade) try { rmSync(d, { recursive: true, force: true }); } catch {} });
+const tempDir = (prefix) => { const d = mkdtempSync(join(tmpdir(), prefix)); tmpMade.push(d); return d; };
 
-const LT = join(mkdtempSync(join(tmpdir(), "lt-bin-")), "lt");
+const LT = join(tempDir("lt-bin-"), "lt");
 execFileSync("go", ["build", "-o", LT, "."], { cwd: new URL("../../../../tools/lt/", import.meta.url).pathname });
 
 function fakePi() {
@@ -40,7 +45,7 @@ test("other models keep their tools; off turns it off; a missing lt binary leave
 });
 
 test("the tools run lt in the task folder: view, replace by line number, syntax report", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "st-"));
+  const dir = tempDir("st-");
   writeFileSync(join(dir, "a.py"), "def f():\n    return 1\n");
   const pi = fakePi(); installSmallTools(pi, options({ AGENTBOX_LT: LT }));
   const call = (name, args) => pi.tools[name].execute("id", args, undefined, undefined, { cwd: dir });

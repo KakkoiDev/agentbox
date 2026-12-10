@@ -6,9 +6,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { grantedPaths } from "../lib/paths.mjs";
 import { sessionProfile } from "../lib/sandbox.mjs";
+import { tempDir } from "./temp-dir.mjs";
 
 function home() {
-  const h = realpathSync(mkdtempSync(join(tmpdir(), "home-")));
+  const h = realpathSync(tempDir("home-"));
   for (const d of ["Code/app", "Code/docs", "Library/Keychains", ".ssh", ".config/gh", ".aws", ".gnupg", ".local/share/agentbox/tmp"]) mkdirSync(join(h, d), { recursive: true });
   writeFileSync(join(h, "Code/file.txt"), "x");
   return { h, state: join(h, ".local/share/agentbox") };

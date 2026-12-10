@@ -6,9 +6,13 @@ import { join } from "node:path";
 import { createTrace, sanitize, TRACE_KEY } from "../../../../lib/trace.mjs";
 import { installTrace } from "../trace.mjs";
 import { summarizeRun, compareModels } from "../../../../lib/trace-cli.mjs";
+// temp folders removed when the tests exit (they piled up in /tmp: agentbox test/temp-dir.mjs)
+const tmpMade = [];
+process.on("exit", () => { for (const d of tmpMade) try { rmSync(d, { recursive: true, force: true }); } catch {} });
+const tempDir = (prefix) => { const d = mkdtempSync(join(tmpdir(), prefix)); tmpMade.push(d); return d; };
 
 function temp(t) {
-  const root = mkdtempSync(join(tmpdir(), "agentbox-trace-"));
+  const root = tempDir("agentbox-trace-");
   t.after(() => { delete globalThis[TRACE_KEY]; rmSync(root, { recursive: true, force: true }); });
   return root;
 }

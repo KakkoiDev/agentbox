@@ -4,13 +4,14 @@ import { mkdtempSync, mkdirSync, writeFileSync, utimesSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { sessionDir, lastSession, thinks, chooseThinking, describe, shown } from "../lib/cli.mjs";
+import { tempDir } from "./temp-dir.mjs";
 
 test("pi's session folder for a working folder", () => {
   assert.equal(sessionDir("/h/pi", "/Users/me/proj"), "/h/pi/sessions/--Users-me-proj--");
 });
 
 test("--continue takes the newest session's model and thinking level", () => {
-  const dir = mkdtempSync(join(tmpdir(), "ab-"));
+  const dir = tempDir("ab-");
   const line = (o) => JSON.stringify(o) + "\n";
   writeFileSync(join(dir, "old.jsonl"), line({ type: "model_change", provider: "deepseek", modelId: "flash" }));
   writeFileSync(join(dir, "new.jsonl"), line({ type: "session" }) + line({ type: "model_change", provider: "ollama", modelId: "inkling-2-mini:26b-a5b-nvfp4" })
