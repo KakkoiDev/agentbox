@@ -162,6 +162,40 @@ export function installStepCards(pi, opts) {
 
   const OWN = ["plan", "step"];
   const runnable = () => (pi.getAllTools?.() ?? []).filter((t) => t?.name && !OWN.includes(t.name));
+  // the names LFM guesses (pi's own tools, shell commands) when the real one is not the one it expects: ladder-1m step-1,
+  // 71 calls to read, ls, find... while the tools were hidden
+  const alias = (name, a = {}) => {
+    const known = runnable().map((t) => t.name);
+    if (known.includes(name) || !known.length) return [name, a];
+    const path = a.path ?? a.file ?? a.file_path ?? a.filename ?? ".";
+    if (["read", "cat", "open", "open_file", "read_file", "view"].includes(name) && known.includes("view_file")) return ["view_file", { path }];
+    if (["ls", "list", "list_files", "list_dir", "dir"].includes(name) && known.includes("bash")) return ["bash", { command: `ls -la ${path}` }];
+    if (name === "find" && known.includes("bash")) return ["bash", { command: `ls -laR ${path}` }];
+    return [name, a];
+  };
+  // the factual half of the card, filled by the harness: what the result showed, and for a test run, whether it matched
+  // the last expectation (checked once)
+  const check = (tool, text, isError, card) => {
+    const notes = [], ts = testSummary(text), hyp = card?.hypothesis ?? "", exp = card?.expect ?? "";
+    let got, verdict = "seen";
+    if (isError) got = `${tool} error: ${short(text, 140)}`;
+    else if (ts) {
+      got = ts.pass ? `tests: all ${ts.ran} pass` : `tests: ${ts.failed} of ${ts.ran} failed${ts.first ? ` (${ts.first})` : ""}`;
+      const wantPass = /\b(pass|passes|passing|ok|succeed|succeeds|green)\b/i.test(exp) && !/\b(fail|fails|failure|error)\b/i.test(exp);
+      const wantFail = /\b(fail|fails|failure|failing|error|red)\b/i.test(exp);
+      if (wantPass || wantFail) {
+        const match = wantPass === ts.pass;
+        verdict = match ? "confirmed" : "refuted";
+        notes.push(match ? "MATCH: as you expected." : `SURPRISE: you expected the tests to ${wantPass ? "pass" : "fail"}; ${ts.pass ? `all ${ts.ran} pass` : `${ts.failed} of ${ts.ran} failed`}. Your hypothesis was wrong or incomplete: the output above shows why.`);
+      }
+      if (ts.pass) notes.push("The tests pass. Mark the finished items with plan (done), then reply with a short summary.");
+      s.card = null;
+    } else got = `${tool} ${short(text.split("\n")[0], 120)}`;
+    s.facts.push({ verdict, fact: hyp && verdict !== "seen" ? `${hyp} -> ${got}` : got });
+    if (verdict === "refuted") s.refuted++;
+    else if (verdict === "confirmed" || ts?.pass) s.refuted = 0;
+    return notes;
+  };
   if (opts.step) pi.registerTool?.({
     name: "step", label: "Step",
     description: "Do one step: what you believe (hypothesis), what the result will show if you are right (expect), and the tool to run (tool, args). The harness runs the tool, returns its output and checks your expectation.",
@@ -172,8 +206,6 @@ export function installStepCards(pi, opts) {
       expect: { type: "string", description: "What the result will show if you are right" },
       tool: { description: "The tool to run, e.g. view_file, run_tests, replace_lines" },
       args: { description: "The tool's arguments, as an object" } } },
-    // strict: the model sees only step and plan; the other tools stay active, so step can run them
-    prepareLoadout: (loadout) => ({ hiddenDeclarations: (loadout?.declared ?? []).map((t) => t.name).filter((n) => !OWN.includes(n)) }),
     async execute(_id, p, signal, _onUpdate, ctx) {
       const act = p?.action ?? p?.tool_call ?? p?.call;
       const tool = String((act && typeof act === "object" ? act.name ?? act.tool : null) ?? p?.tool ?? p?.tool_name ?? p?.name ?? "").trim();
@@ -186,32 +218,15 @@ export function installStepCards(pi, opts) {
       }
       const names = runnable().map((t) => t.name);
       if (!tool || OWN.includes(tool)) return { isError: true, content: [{ type: "text", text: `step needs the tool to run: name the tool to run: ${names.join(", ")}; and its args.` }] };
+      const [real, realArgs] = alias(tool, args);
       const hyp = short(p?.hypothesis ?? "", 200), exp = short(p?.expect ?? "", 200);
-      if (hyp) s.card = { hypothesis: hyp, expect: exp || null };
-      const outcome = await ctx.executeTool(tool, args, { signal });
+      const card = hyp || exp ? { hypothesis: hyp, expect: exp || null } : s.card;
+      if (hyp) s.card = card;
+      const outcome = await ctx.executeTool(real, realArgs, { signal });
       const content = outcome?.result?.content ?? [];
       const text = content.filter((c) => c?.type === "text").map((c) => c.text || "").join("\n");
-      const notes = [];
-      const ts = testSummary(text);
-      let got, verdict = "seen";
-      if (outcome?.isError) got = `${tool} error: ${short(text, 140)}`;
-      else if (ts) {
-        got = ts.pass ? `tests: all ${ts.ran} pass` : `tests: ${ts.failed} of ${ts.ran} failed${ts.first ? ` (${ts.first})` : ""}`;
-        const wantPass = /\b(pass|passes|passing|ok|succeed|succeeds|green)\b/i.test(exp) && !/\b(fail|fails|failure|error)\b/i.test(exp);
-        const wantFail = /\b(fail|fails|failure|failing|error|red)\b/i.test(exp);
-        if (wantPass || wantFail) {
-          const match = wantPass === ts.pass;
-          verdict = match ? "confirmed" : "refuted";
-          notes.push(match ? "MATCH: as you expected." : `SURPRISE: you expected the tests to ${wantPass ? "pass" : "fail"}; ${ts.pass ? `all ${ts.ran} pass` : `${ts.failed} of ${ts.ran} failed`}. Your hypothesis was wrong or incomplete: the output above shows why.`);
-        }
-        if (ts.pass) notes.push("The tests pass. Mark the finished items with plan (done), then reply with a short summary.");
-      } else {
-        got = `${tool} ${short(text.split("\n")[0], 120)}`;
-        if (exp) notes.push(`You expected: ${exp}. Compare it with the output above.`);
-      }
-      s.facts.push({ verdict, fact: hyp && verdict !== "seen" ? `${hyp} -> ${got}` : got });
-      if (verdict === "refuted") s.refuted++;
-      else if (verdict === "confirmed" || ts?.pass) s.refuted = 0;
+      const notes = check(real, text, !!outcome?.isError, card);
+      if (!testSummary(text) && exp && !outcome?.isError) notes.push(`You expected: ${exp}. Compare it with the output above.`);
       const out = [...content];
       if (notes.length) out.push({ type: "text", text: `\n[harness check] ${notes.join(" ")}` });
       return { content: out, isError: !!outcome?.isError };
@@ -228,6 +243,11 @@ export function installStepCards(pi, opts) {
   pi.on("message_end", (event) => {
     const m = event?.message;
     if (m?.role !== "assistant") return undefined;
+    if (opts.step && (m.content || []).some((x) => x?.type === "toolCall" && alias(x.name, x.arguments)[0] !== x.name)) {
+      const content = m.content.map((x) => { if (x?.type !== "toolCall") return x; const [name, args] = alias(x.name, x.arguments || {});
+        return name === x.name ? x : { ...x, name, arguments: args }; });
+      return { message: { ...m, content } };
+    }
     const text = (m.content || []).filter((c) => c?.type === "text").map((c) => c.text || "").join("\n");
     // LFM calls plan by writing its arguments as JSON text ({"plan": ..., "todo": [...], "done": []}; ladder-1m cards-5,
     // 0/5, the same JSON every turn): make it the call it meant
@@ -277,7 +297,7 @@ export function installStepCards(pi, opts) {
     }
     // a card, then no call, or anything shaped like a JSON object (cards-14: broken JSON was taken as the answer): not an ending
     s.uncalled = !calls.length && (!!(c.hypothesis || c.goal || c.todo.length) || /^\s*\{/.test(text));
-    if (opts.step) { for (const x of calls) if (!OWN.includes(x.name)) s.cardless.add(x.id); }
+    if (opts.step) {}
     else if (calls.length && s.goal && !c.hypothesis && !c.goal) for (const x of calls) s.cardless.add(x.id);
     return undefined;
   });
@@ -290,6 +310,12 @@ export function installStepCards(pi, opts) {
   });
 
   pi.on("tool_result", (event) => {
+    if (opts.step) {   // a direct call (not step's own, not plan): the harness still fills its half of the card
+      if (event?.parentToolCallId || OWN.includes(event?.toolName)) return undefined;
+      const text = (event?.content || []).filter((c) => c?.type === "text").map((c) => c.text || "").join("\n");
+      const notes = check(event?.toolName ?? "tool", text, !!event?.isError, s.card);
+      return notes.length ? { content: [...(event.content || []), { type: "text", text: `\n[harness check] ${notes.join(" ")}` }] } : undefined;
+    }
     if (!s.cardless.has(event?.toolCallId)) return undefined;
     s.cardless.delete(event.toolCallId);
     return { content: [...(event.content || []), { type: "text", text: opts.step ? "(Use the step tool for every action: hypothesis, expect, tool and args. The harness checks your expectation.)" : "(Card missing: give every call hypothesis and expect arguments, and learned for what the last result showed.)" }] };

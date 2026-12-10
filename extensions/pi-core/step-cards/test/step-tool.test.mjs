@@ -10,7 +10,7 @@ function fakePi() {
   p.fire = (e, ev, ctx) => (handlers[e] || []).map(h => h(ev, ctx)).find(r => r !== undefined);
   p.registerTool = t => { p.tools[t.name] = t; };
   p.getAllTools = () => [{ name: "view_file", description: "Show a file with line numbers", parameters: { properties: { path: {}, start: {}, end: {} } } },
-    { name: "run_tests", description: "Run the tests", parameters: { properties: {} } }, { name: "plan", description: "", parameters: { properties: {} } },
+    { name: "run_tests", description: "Run the tests", parameters: { properties: {} } }, { name: "bash", description: "Run a shell command", parameters: { properties: { command: {} } } }, { name: "plan", description: "", parameters: { properties: {} } },
     p.tools.step];
   return p;
 }
@@ -92,10 +92,44 @@ test("the system prompt teaches step and lists the tools it can run with their a
   assert.doesNotMatch(r.systemPrompt, /learned/);
 });
 
-test("step hides the other tools from the model (they stay callable through it)", () => {
+test("step-1 run (71 made-up tool names): the other tools stay declared; step hides nothing", () => {
   const pi = fakePi(); installStepCards(pi, options({ AGENTBOX_CARDS: "step" }));
-  const out = pi.tools.step.prepareLoadout({ declared: [{ name: "view_file" }, { name: "bash" }, { name: "plan" }, { name: "step" }] });
-  assert.deepEqual(out.hiddenDeclarations, ["view_file", "bash"]);
+  assert.equal(pi.tools.step.prepareLoadout, undefined);
+});
+
+test("step-1 run: names LFM guesses become the real tools, in a direct call and inside step", async () => {
+  const pi = fakePi(); installStepCards(pi, options({ AGENTBOX_CARDS: "step" }));
+  const m = { role: "assistant", content: [
+    { type: "toolCall", id: "a", name: "read", arguments: { path: "stats.py", limit: 50 } },
+    { type: "toolCall", id: "b", name: "ls", arguments: { path: "." } },
+    { type: "toolCall", id: "c", name: "find", arguments: { pattern: "*" } },
+    { type: "toolCall", id: "d", name: "view_file", arguments: { path: "x.py" } }] };
+  const r = pi.fire("message_end", { message: m }, ctx);
+  assert.deepEqual(r.message.content.map(c => [c.name, c.arguments]), [
+    ["view_file", { path: "stats.py" }], ["bash", { command: "ls -la ." }], ["bash", { command: "ls -laR ." }], ["view_file", { path: "x.py" }]]);
+  const calls = [];
+  await pi.tools.step.execute("s", { hypothesis: "h", expect: "e", tool: "cat", args: { path: "a.py" } }, undefined, undefined, tctx({}, calls));
+  assert.deepEqual(calls, [["view_file", { path: "a.py" }]]);
+});
+
+test("step-1 run: the harness fills the card for direct calls too: tests checked against the last expectation, facts recorded", () => {
+  const pi = fakePi(); installStepCards(pi, options({ AGENTBOX_CARDS: "step" }));
+  pi.state.card = { hypothesis: "add is fixed", expect: "all tests pass" };
+  const r = pi.fire("tool_result", { toolCallId: "c1", toolName: "run_tests", content: [{ type: "text", text: FAIL }] }, ctx);
+  assert.match(r.content.at(-1).text, /SURPRISE: you expected the tests to pass; 1 of 1 failed/);
+  assert.match(notebookText(pi.state), /\(refuted\) add is fixed -> tests: 1 of 1 failed/);
+  assert.equal(pi.state.card, null, "an expectation is checked once");
+  const v = pi.fire("tool_result", { toolCallId: "c2", toolName: "view_file", content: [{ type: "text", text: "stats.py: 7 lines\n1| def" }] }, ctx);
+  assert.equal(v, undefined, "a read adds no note");
+  assert.match(notebookText(pi.state), /\(seen\) view_file stats\.py: 7 lines/);
+});
+
+test("results of calls step makes itself are not checked twice", () => {
+  const pi = fakePi(); installStepCards(pi, options({ AGENTBOX_CARDS: "step" }));
+  pi.state.card = { hypothesis: "h", expect: "pass" };
+  assert.equal(pi.fire("tool_result", { toolCallId: "s1/1", parentToolCallId: "s1", toolName: "run_tests", content: [{ type: "text", text: FAIL }] }, ctx), undefined);
+  assert.equal(pi.fire("tool_result", { toolCallId: "s1", toolName: "step", content: [{ type: "text", text: FAIL }] }, ctx), undefined);
+  assert.equal(pi.state.facts.length, 0);
 });
 
 test("a JSON reply naming a tool becomes a step call", () => {
@@ -107,9 +141,3 @@ test("a JSON reply naming a tool becomes a step call", () => {
   assert.deepEqual(call.arguments, { hypothesis: "h", expect: "e", tool: "view_file", args: { path: "a.py" } });
 });
 
-test("a direct call to a hidden tool still runs, with a reminder to use step", () => {
-  const pi = fakePi(); installStepCards(pi, options({ AGENTBOX_CARDS: "step" }));
-  pi.fire("message_end", { message: { role: "assistant", content: [{ type: "toolCall", id: "c1", name: "view_file", arguments: { path: "a" } }] } }, ctx);
-  const r = pi.fire("tool_result", { toolCallId: "c1", content: [{ type: "text", text: "x" }] }, ctx);
-  assert.match(r.content.at(-1).text, /Use the step tool/);
-});
