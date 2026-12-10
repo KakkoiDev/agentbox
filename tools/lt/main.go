@@ -12,6 +12,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"fmt"
 	"io"
 	"io/fs"
@@ -21,6 +22,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"syscall"
+	"time"
 )
 
 const viewMax = 400
@@ -158,9 +161,33 @@ func Run(root string, args []string, stdin io.Reader, out io.Writer) (code int) 
 			fmt.Fprintf(out, "no line contains %q\n", rest[0])
 		}
 	case "test":
+		// a time limit like bash's (#102: a deadlocked test held run_tests for 601 s)
+		limit := 120
+		if n, err := strconv.Atoi(os.Getenv("LT_TEST_SECONDS")); err == nil && n > 0 {
+			limit = n
+		}
 		c := exec.Command("python3", "-m", "unittest", "discover", "-v")
 		c.Dir = root
-		b, err := c.CombinedOutput()
+		c.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		var buf bytes.Buffer
+		c.Stdout, c.Stderr = &buf, &buf
+		err := c.Start()
+		timedOut := false
+		if err == nil {
+			done := make(chan error, 1)
+			go func() { done <- c.Wait() }()
+			select {
+			case err = <-done:
+			case <-time.After(time.Duration(limit) * time.Second):
+				timedOut = true
+				syscall.Kill(-c.Process.Pid, syscall.SIGKILL)
+				err = <-done
+			}
+		}
+		b := buf.Bytes()
+		if timedOut {
+			b = append(b, []byte(fmt.Sprintf("\nThe tests did not finish in %d s and were stopped: a test hangs (a deadlock, an endless loop, input it waits for) or is far too slow. The last test named above is the one that was running.\n", limit))...)
+		}
 		ls := splitLines(string(b))
 		if len(ls) > 80 {
 			ls = append([]string{fmt.Sprintf("(last 80 of %d lines)", len(ls))}, ls[len(ls)-80:]...)

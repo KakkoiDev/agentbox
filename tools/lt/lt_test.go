@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func setup(t *testing.T, files map[string]string) string {
@@ -161,5 +162,17 @@ func TestNearMissPathsResolveByTheirEnd(t *testing.T) {
 	// nothing by that name: still refused or missing, nothing written outside
 	if out, code := run(t, root, "", "view", "/etc/passwd"); code == 0 || !strings.Contains(out, "outside") {
 		t.Fatalf("code %d out %q", code, out)
+	}
+}
+
+// #102: run_tests had no time limit (bash stops at 120 s); a deadlocked test (thread-safe-metrics) and a slow one
+// (perf-top-words) held run_tests for 601 s and 479 s, most of the task's 15 minutes.
+func TestTestRunStopsAtItsTimeLimit(t *testing.T) {
+	root := setup(t, map[string]string{"test_hang.py": "import time, unittest\nclass T(unittest.TestCase):\n    def test_hang(self):\n        print('started', flush=True)\n        time.sleep(30)\n"})
+	t.Setenv("LT_TEST_SECONDS", "2")
+	start := time.Now()
+	out, code := run(t, root, "", "test")
+	if code == 0 || time.Since(start) > 10*time.Second || !strings.Contains(out, "did not finish in 2 s") || !strings.Contains(out, "test_hang") {
+		t.Fatalf("code %d after %s: %q", code, time.Since(start), out)
 	}
 }
