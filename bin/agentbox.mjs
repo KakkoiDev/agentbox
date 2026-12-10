@@ -18,7 +18,7 @@ import { sessionProfile } from "../lib/sandbox.mjs";
 import { grantedPaths, refusal } from "../lib/paths.mjs";
 import { createBroker, serveBroker } from "../lib/github-broker.mjs";
 import { ollamaModels, ollamaContext, ollamaModelInfo, piProviders, unknownModel, resolveModel } from "@kakkoidev/ai-core/providers";
-import { sessionDir, lastSession, thinks, chooseThinking, describe } from "../lib/cli.mjs";
+import { sessionDir, lastSession, thinks, chooseThinking, describe, shown } from "../lib/cli.mjs";
 import { createInterface } from "node:readline/promises";
 import { harnessFor, HARNESS_PROFILES } from "@kakkoidev/ai-core/harness";
 import { buildCmd, queueCmd, BUILD_HELP } from "../lib/build-cli.mjs";
@@ -86,6 +86,7 @@ Options:
 
 Models:
   agentbox models           the models, with window, thinking and pictures (* = your default); also: list, ls
+  agentbox models --all     also the ones config "hide" leaves out (parts of names, e.g. "hide": ["-card", "hf.co/"])
   agentbox use [NAME]       make a model your default (no NAME: pick from the list); -t LEVEL keeps a thinking level
   agentbox harness -m NAME  what a run with that model gets, and the bench result behind each part
 
@@ -250,7 +251,8 @@ const modelList = (cfg) => Object.entries(cfg.providers ?? {}).flatMap(([p, v]) 
 
 /** First run without a default: list the models, let the person pick one, and offer to keep it as the default. */
 async function pickModel(cfg, { save = false } = {}) {
-  const list = modelList(cfg);
+  const def0 = config().model ? resolveModel(config().model, cfg.providers).model : null;
+  const list = shown(modelList(cfg), { hide: config().hide ?? [], keep: def0 });
   if (!list.length) die("no models: start Ollama (or add a DeepSeek key) and try again");
   console.error("agentbox: which model? (agentbox use NAME sets a default; -m NAME picks one for a run)");
   const def = config().model ? resolveModel(config().model, cfg.providers).model : null;
@@ -503,10 +505,12 @@ async function main(argv) {
     }
     case "models": {
       const cfg = await writePiConfig(), def = config().model ? resolveModel(config().model, cfg.providers).model : null;
-      for (const { name, m } of modelList(cfg)) {
+      const all = modelList(cfg), list = shown(all, { hide: config().hide ?? [], all: a.rest.includes("--all"), keep: def });
+      for (const { name, m } of list) {
         const note = [describe(m), name === "deepseek/flash" ? "follows --thinking off|high|max" : ""].filter(Boolean).join("; ");
         console.log(`${name === def ? "*" : " "} ${name}${note ? `   (${note})` : ""}`);
       }
+      if (list.length < all.length) console.log(`  (${all.length - list.length} more hidden by "hide" in ${CONFIG}: agentbox models --all)`);
       return;
     }
     case "use": {
