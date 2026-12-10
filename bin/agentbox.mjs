@@ -18,6 +18,7 @@ import { sessionProfile } from "../lib/sandbox.mjs";
 import { grantedPaths, refusal } from "../lib/paths.mjs";
 import { createBroker, serveBroker } from "../lib/github-broker.mjs";
 import { ollamaModels, ollamaContext, ollamaModelInfo, piProviders, unknownModel, resolveModel } from "@kakkoidev/ai-core/providers";
+import { ensureSearxng, stopSearxngIfIdle, HOST_URL as SEARXNG_HOST } from "../lib/searxng.mjs";
 import { sessionDir, lastSession, thinks, chooseThinking, describe, shown } from "../lib/cli.mjs";
 import { createInterface } from "node:readline/promises";
 import { harnessFor, HARNESS_PROFILES } from "@kakkoidev/ai-core/harness";
@@ -78,6 +79,8 @@ Options:
                             deepseek/flash: off, high or max)
   --backend BACKEND         apple-container (default; starts on demand) or native
   --sandbox MODE            workspace (default: model only), net (online), or off (native only)
+                            online with config "extensions": ["web"]: web_search (a private SearXNG on this Mac, started
+                            for the session and stopped after the last one) and web_fetch (public pages as text)
   --allow-home              allow running in your home folder itself
   --allow PATH              also read and write PATH (repeatable); --allow-read PATH: read only (repeatable); also
                             config "paths": [{"path": "...", "access": "rw"|"ro"}] and env AGENTBOX_PATHS (the same JSON)
@@ -378,6 +381,14 @@ async function run(a) {
       env.AGENTBOX_TRACE = "off";
     }
   } else env.AGENTBOX_TRACE = "off";
+  // web tools online: start agentbox's SearXNG (lib/searxng.mjs), stopped again when the last session ends
+  const online = Boolean(a.net || user.net) || a.noSandbox;
+  if (exts.some((e) => e.part === "web") && online) {
+    env.AGENTBOX_WEB_ONLINE = "1";
+    try { const sx = await ensureSearxng(join(HOME, ".local/share/agentbox-tools/searxng")); env.AGENTBOX_SEARXNG = backend === "apple-container" ? sx.vm : sx.host; }
+    catch (e) { console.error(`agentbox: web search unavailable (${e.message}); web_fetch still works`); }
+    process.on("exit", () => { try { stopSearxngIfIdle(); } catch {} });
+  }
   if (backend === "apple-container") {
     try {
       const result = await runAppleContainer({pkg:PKG,version:VERSION,state:STATE,work,paths,cfg,model,thinking,exts,rest:a.rest,hostEnv:env,user,net:Boolean(a.net||user.net),trace});
