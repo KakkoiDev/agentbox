@@ -174,3 +174,19 @@ test("cards-10 run: after the first plan, a plan call without done is a repeat: 
   assert.match(r.content[0].text, /^Noted\. Now act/);
   assert.equal(pi.state.todo.length, 2);
 });
+
+test("cards-14 run: done 0 is no done, so the repeated plan is told to act", async () => {
+  const pi = piWithTools(); installStepCards(pi, options({ AGENTBOX_CARDS: "1" }));
+  await pi.tools.plan.execute("p1", { goal: "g", todo: ["a"] });
+  for (const done of [0, "0", [0], "", null]) {
+    const r = await pi.tools.plan.execute("p2", { goal: "next", todo: ["a"], done });
+    assert.match(r.content[0].text, /^Noted\. Now act/, JSON.stringify(done));
+  }
+});
+
+test("cards-14 run: a reply that looks like a JSON object (even broken) is not an ending", () => {
+  const pi = piWithTools(); installStepCards(pi, options({ AGENTBOX_CARDS: "1" }));
+  pi.fire("message_end", { message: asst('\n\n{\n  "content": "greet.py\\n",\n  "hypothesis": "h", "expect": "e"},\n  "plan": "view greet.py"') }, ctx);
+  const r = pi.fire("agent_before_settle", { outcome: "completed", entries: [] }, ctx);
+  assert.equal(r?.continue, true);
+});

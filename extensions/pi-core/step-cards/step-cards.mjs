@@ -108,7 +108,8 @@ export function installStepCards(pi, opts) {
     async execute(_id, p) {
       // LFM calls plan again and again with its next step as the goal (ladder-1m cards-9: 4-5 plan calls a task, ~3 s
       // each): the goal stays the first one; a later goal is the next step, and the answer is short: act
-      const noDone = p?.done == null || p.done === "" || (Array.isArray(p.done) && !p.done.length);
+      const real = (d) => d != null && d !== "" && Number(d) !== 0;   // cards-14: "done": 0 meant nothing done
+      const noDone = !(Array.isArray(p?.done) ? p.done.some(real) : real(p?.done));
       const again = s.goal && noDone;   // cards-10: it re-sent goal and todo every time
       if (again) {
         if (p?.goal) s.next = String(p.goal);
@@ -173,7 +174,8 @@ export function installStepCards(pi, opts) {
       if (a.hypothesis) { s.card = { hypothesis: String(a.hypothesis), expect: a.expect ? String(a.expect) : null }; c.hypothesis = s.card.hypothesis; }
       if (x.name === "plan") c.goal = c.goal || "plan";
     }
-    s.uncalled = !calls.length && !!(c.hypothesis || c.goal || c.todo.length);   // a card, then no call: not an ending
+    // a card, then no call, or anything shaped like a JSON object (cards-14: broken JSON was taken as the answer): not an ending
+    s.uncalled = !calls.length && (!!(c.hypothesis || c.goal || c.todo.length) || /^\s*\{/.test(text));
     if (calls.length && s.goal && !c.hypothesis && !c.goal) for (const x of calls) s.cardless.add(x.id);
     return undefined;
   });
