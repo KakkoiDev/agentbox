@@ -205,3 +205,32 @@ test("step-3 run (fix-vowels): tests failing after they passed show the passing 
   assert.match(t, /text\.py when the tests passed:\n1\| def f\(s\):\n2\|     return s\.lower\(\)/);
   assert.doesNotMatch(notebookText(pi.state), /Reply now with a short summary/);
 });
+
+test("step-4 run (write-greet): args written as 'key: value' text, with a block for the last key, are read", async () => {
+  const pi = fakePi(); installStepCards(pi, options({ AGENTBOX_CARDS: "step" }));
+  const calls = [];
+  await pi.tools.step.execute("s", { hypothesis: "h", expect: "e", tool: "create_file",
+    args: 'path: greet.py\ncontent:\n\ndef greet(name):\n    if not name:\n        return "Hello, world!"\n    return f"Hello, {name}!"' }, undefined, undefined, tctx({}, calls));
+  await pi.tools.step.execute("s2", { hypothesis: "h", expect: "e", tool: "view_file", args: "path: a.py\nstart: 2\nend: 4" }, undefined, undefined, tctx({}, calls));
+  assert.deepEqual(calls, [["create_file", { path: "greet.py", content: 'def greet(name):\n    if not name:\n        return "Hello, world!"\n    return f"Hello, {name}!"' }],
+    ["view_file", { path: "a.py", start: 2, end: 4 }]]);
+});
+
+test("step-4 run (fix-even): {\"step\": {...}} written as text becomes a step call", () => {
+  const pi = fakePi(); installStepCards(pi, options({ AGENTBOX_CARDS: "step" }));
+  const text = JSON.stringify({ step: { hypothesis: "h", expect: "e", tool: "view_file", args: { path: "parity.py" } } }, null, 2);
+  const r = pi.fire("message_end", { message: { role: "assistant", stopReason: "stop", content: [{ type: "text", text }] } }, ctx);
+  assert.equal(r.message.content[0].name, "step");
+  assert.deepEqual(r.message.content[0].arguments, { hypothesis: "h", expect: "e", tool: "view_file", args: { path: "parity.py" } });
+});
+
+test("step-4 run (write-greet): docstrings the model reads are pinned in the notebook as SPEC; passing tests ask to check them", () => {
+  const pi = fakePi(); installStepCards(pi, options({ AGENTBOX_CARDS: "step" }));
+  pi.fire("tool_result", { toolCallId: "v", toolName: "view_file", content: [{ type: "text", text: 'greet.py: 3 lines\n1| def greet(name):\n2|     """Return "Hello, <name>!"; with an empty name, return "Hello, world!"."""\n3|     raise NotImplementedError' }] }, ctx);
+  pi.fire("tool_result", { toolCallId: "v2", toolName: "view_file", content: [{ type: "text", text: 'greet.py: 3 lines\n1| def greet(name):\n2|     """Return "Hello, <name>!"; with an empty name, return "Hello, world!"."""\n3|     raise NotImplementedError' }] }, ctx);
+  const nb = notebookText(pi.state);
+  assert.match(nb, /SPEC \(from the docstrings; the code must meet every part, also what no test checks\):\n- greet\.py greet: Return "Hello, <name>!"; with an empty name, return "Hello, world!"\./);
+  assert.equal(nb.match(/- greet\.py greet:/g).length, 1, "once");
+  const r = pi.fire("tool_result", { toolCallId: "t", toolName: "run_tests", content: [{ type: "text", text: OK }] }, ctx);
+  assert.match(r.content.at(-1).text, /The tests may not check everything: before you finish, check the code against each SPEC line/);
+});

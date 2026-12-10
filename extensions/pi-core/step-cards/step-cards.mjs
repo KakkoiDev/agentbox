@@ -107,7 +107,8 @@ export function notebookText(s) {
   const out = ["NOTEBOOK (kept by the harness: it is true, do not re-check it)"];
   if (s.goal) out.push(`GOAL: ${s.goal}`);
   if (s.todo.length) out.push("TODO:", ...s.todo.map((t, i) => `[${t.done ? "x" : " "}] ${i + 1}. ${t.text}`));
-  if (s.facts.length) out.push("FACTS:", ...s.facts.slice(-12).map((f) => `- (${f.verdict}) ${f.fact}`));
+  if (s.specs?.length) out.push("SPEC (from the docstrings; the code must meet every part, also what no test checks):", ...s.specs.slice(0, 12).map((x) => `- ${x}`));
+    if (s.facts.length) out.push("FACTS:", ...s.facts.slice(-12).map((f) => `- (${f.verdict}) ${f.fact}`));
   if (s.next && !s.passing) out.push(`NEXT STEP: ${s.next}`);
   if (s.card) out.push(`LAST CARD: HYPOTHESIS: ${s.card.hypothesis} | EXPECT: ${s.card.expect ?? "(none)"}`);
   if (!s.goal) out.push("NEXT: call plan with the goal and the todo list, then read the tests and run them.");
@@ -118,9 +119,29 @@ export function notebookText(s) {
   return out.join("\n");
 }
 
+// a tool's arguments as LFM writes them: an object, JSON text, or "key: value" lines where a key with nothing after the
+// colon takes the rest as a block (step-4 write-greet: "path: greet.py\ncontent:\n\ndef greet...")
+export function looseArgs(a) {
+  if (a && typeof a === "object" && !Array.isArray(a)) return a;
+  if (typeof a !== "string" || !a.trim()) return {};
+  try { const o = JSON.parse(a); if (o && typeof o === "object" && !Array.isArray(o)) return o; } catch {}
+  const out = {}, lines = a.split("\n");
+  for (let i = 0; i < lines.length; i++) {
+    const m = lines[i].match(/^([A-Za-z_][\w]*):\s?(.*)$/);
+    if (!m) continue;
+    if (m[2].trim() === "" || m[2].trim() === "|") {
+      out[m[1]] = lines.slice(i + 1).join("\n").replace(/^\n+/, "").replace(/\n+$/, "");
+      break;
+    }
+    const v = m[2].trim();
+    out[m[1]] = /^-?\d+$/.test(v) ? Number(v) : v.replace(/^["'](.*)["']$/, "$1");
+  }
+  return out;
+}
+
 export function installStepCards(pi, opts) {
   if (!opts.on) return;
-  const s = pi.state = { goal: null, todo: [], facts: [], card: null, refuted: 0, cardless: new Set(), uncalled: false, nudges: 0, step: !!opts.step };
+  const s = pi.state = { goal: null, todo: [], facts: [], card: null, refuted: 0, cardless: new Set(), uncalled: false, nudges: 0, step: !!opts.step, specs: [] };
 
   const tick = (d) => {
     const n = Number(d), item = Number.isInteger(n) ? s.todo[n - 1]
@@ -183,8 +204,24 @@ export function installStepCards(pi, opts) {
   // what the model has seen of each file, by line number (from view_file and any "N| text" output), to show what an
   // edit removes (step-2 write-greet: create_file replaced the docstring that held the requirement no test checked)
   const seen = new Map();
+  // the spec the harness pins: each docstring the model reads, once (step-4 write-greet: LFM read "with an empty name,
+  // return 'Hello, world!'" and wrote raise NotImplementedError for it; its own todo was never a list of requirements)
+  const pinSpecs = (path, text) => {
+    let fn = null;
+    for (const m of String(text).matchAll(/^\s*\d+\| ?(.*)$/gm)) {
+      const line = m[1], def = line.match(/^\s*(?:async\s+)?(?:def|class)\s+(\w+)/);
+      if (def) { fn = def[1]; continue; }
+      const doc = line.match(/^\s*(?:"""|\'\'\')(.+?)(?:"""|\'\'\')\s*$/);
+      if (doc && fn) {
+        const spec = `${path.replace(/^\.\//, "")} ${fn}: ${doc[1].trim()}`;
+        if (!s.specs.includes(spec)) s.specs.push(spec);
+        fn = null;
+      }
+    }
+  };
   const remember = (path, text) => {
     if (!path) return;
+    if (!/^test_|_test\./.test(String(path).split("/").pop())) pinSpecs(path, text);
     const lines = seen.get(path) ?? new Map();
     for (const m of String(text).matchAll(/^\s*(\d+)\| ?(.*)$/gm)) lines.set(Number(m[1]), m[2]);
     if (lines.size) seen.set(path, lines);
@@ -246,7 +283,8 @@ export function installStepCards(pi, opts) {
         notes.push(match ? "MATCH: as you expected." : `SURPRISE: you expected the tests to ${wantPass ? "pass" : "fail"}; ${ts.pass ? `all ${ts.ran} pass` : `${ts.failed} of ${ts.ran} failed`}. Your hypothesis was wrong or incomplete: the output above shows why.`);
       }
       if (ts.pass) {
-        notes.push("The tests pass. Mark the finished items with plan (done), then reply with a short summary.");
+        notes.push(s.specs?.length ? "The tests pass. The tests may not check everything: before you finish, check the code against each SPEC line in the notebook; if one is not met, fix it and run the tests again. Then reply with a short summary."
+          : "The tests pass. Mark the finished items with plan (done), then reply with a short summary.");
         s.passing = true; s.next = null;
         s.good = new Map([...seen].map(([f, lines]) => [f, new Map(lines)]));   // the files as they were when the tests passed
         s.changed = new Set();
@@ -278,8 +316,7 @@ export function installStepCards(pi, opts) {
       const act = p?.action ?? p?.tool_call ?? p?.call;
       const tool = String((act && typeof act === "object" ? act.name ?? act.tool : null) ?? p?.tool ?? p?.tool_name ?? p?.name ?? "").trim();
       let args = act && typeof act === "object" ? act.arguments ?? act.args ?? {} : p?.args ?? p?.arguments;
-      if (typeof args === "string") { try { args = JSON.parse(args); } catch { args = {}; } }
-      if (!args || typeof args !== "object" || Array.isArray(args)) args = {};
+      args = looseArgs(args);
       if (!Object.keys(args).length) {   // LFM puts the tool's arguments next to the card: path, start, ...
         const skip = new Set(["hypothesis", "expect", "tool", "tool_name", "name", "args", "arguments", "action", "tool_call", "call", "learned"]);
         args = Object.fromEntries(Object.entries(p ?? {}).filter(([k]) => !skip.has(k)));
@@ -324,10 +361,11 @@ export function installStepCards(pi, opts) {
       try { o = j && JSON.parse(j[1]); } catch {}
       // cards-10: LFM writes its whole state as one JSON object (learned, hypothesis, expect, todo, done, plan); with a
       // tool_call in it, that is the step: record the card and todo, make the call
+      // step-4 fix-even: {"step": {...}}, five times, until the nudges ran out
+      if (opts.step && o && typeof o === "object" && o.step && typeof o.step === "object" && !Array.isArray(o.step)) o = o.step;
       // step-2: the step written as flat JSON text: {"hypothesis", "expect", "tool", "args"}
       if (opts.step && o && typeof o === "object" && typeof o.tool === "string" && o.tool.trim()) {
-        let args = o.args ?? o.arguments ?? {};
-        if (typeof args === "string") { try { args = JSON.parse(args); } catch { args = {}; } }
+        const args = looseArgs(o.args ?? o.arguments ?? {});
         const call = { hypothesis: String(o.hypothesis ?? ""), expect: String(o.expect ?? ""), tool: o.tool.trim(), args };
         return { message: { ...m, content: [{ type: "toolCall", id: `sc_${Date.now()}`, name: "step", arguments: call }], stopReason: "toolUse" } };
       }
