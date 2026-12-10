@@ -35,11 +35,13 @@ export const options = (env = process.env) => ({ on: ["1", "step"].includes(env.
 
 export const METHOD_STEP = `## How to work: one small step at a time
 Work like a scientist. Keep your thinking short: each step tests one idea.
-- Start by calling the plan tool once with the goal and the todo list (every requirement, also ones no test checks).
+- Read the task's file and its test, then call the plan tool once with the goal and the todo list: what the finished
+  code must do, one behaviour per item, from the task, the docstrings and the tests, also behaviour no test checks
+  (not actions such as "run the tests"). Keep docstrings and comments: they are the spec.
 - Then do every step by calling the step tool: hypothesis (what you believe), expect (what the result will show if you
   are right), tool (which tool to run) and args (its arguments). The harness runs the tool, shows you its output, and
   tells you whether your expectation matched. A surprise is the clue: the next hypothesis comes from it.
-- First read the test file and run the tests. Then one failure or todo item at a time. Edit only once a result has
+- Run the tests. Then one failure or todo item at a time. Edit only once a result has
   shown where the problem is; make the smallest change; then run the tests.
 - Never work out in your head what a tool can show you: run the test or read the file instead.
 - What the harness tells you (the notebook, the check) is true: do not re-check it.
@@ -145,7 +147,16 @@ export function installStepCards(pi, opts) {
       // each): the goal stays the first one; a later goal is the next step, and the answer is short: act
       const real = (d) => d != null && d !== "" && Number(d) !== 0;   // cards-14: "done": 0 meant nothing done
       const noDone = !(Array.isArray(p?.done) ? p.done.some(real) : real(p?.done));
-      const again = s.goal && noDone;   // cards-10: it re-sent goal and todo every time
+      const todoIn = Array.isArray(p?.todo) ? p.todo : typeof p?.todo === "string" ? p.todo.split(/\n|;\s*/) : [];
+      const itemsIn = todoIn.map((t) => String(t).replace(/^\s*([-*]|\d+[.)])\s*/, "").trim()).filter(Boolean);
+      // step-2 write-greet: the todo was actions (list files, read the test, run tests, provide summary), so the docstring's
+      // second requirement was never on it
+      const ACTION = /^(list|find|locate|read|view|open|examine|look|explore|check|run|verify|test|provide|write a summary|summari[sz]e|implement|fix|identify|understand|see|inspect|start|first|then|finally)\b/i;
+      if (opts.step && !s.todo.length && itemsIn.length && itemsIn.filter((t) => ACTION.test(t)).length * 2 >= itemsIn.length) {
+        if (p?.goal && !s.goal) s.goal = String(p.goal);
+        return { content: [{ type: "text", text: `These are actions, not requirements. The todo is what the finished code must do: one item per behaviour, taken from the task, the docstrings and the tests, also behaviour no test checks (for example: "add(2, 3) returns 5", "an empty list returns None"). Read the file and the test if you have not, then call plan again with those.` }] };
+      }
+      const again = s.goal && noDone && !(itemsIn.length && !s.todo.length);   // cards-10: it re-sent goal and todo every time
       if (again) {
         if (p?.goal) s.next = String(p.goal);
         return { content: [{ type: "text", text: s.step ? "Noted. Now act: call step with hypothesis, expect, tool and args." : `Noted. Now act: make the tool call for this step (view_file, run_tests, replace_lines...), with your card.` }] };
@@ -161,7 +172,41 @@ export function installStepCards(pi, opts) {
   });
 
   const OWN = ["plan", "step"];
-  const runnable = () => (pi.getAllTools?.() ?? []).filter((t) => t?.name && !OWN.includes(t.name));
+  // only the active tools: pi registers its own ls, find, grep, read, edit even when they are off (step-2: listed as
+  // runnable, LFM called them and got "Tool ls not found" 25 times)
+  const runnable = () => {
+    const active = pi.getActiveTools?.();
+    const on = Array.isArray(active) && active.length ? new Set(active.map((t) => (typeof t === "string" ? t : t?.name))) : null;
+    return (pi.getAllTools?.() ?? []).filter((t) => t?.name && !OWN.includes(t.name) && (!on || on.has(t.name)));
+  };
+  // what the model has seen of each file, by line number (from view_file and any "N| text" output), to show what an
+  // edit removes (step-2 write-greet: create_file replaced the docstring that held the requirement no test checked)
+  const seen = new Map();
+  const remember = (path, text) => {
+    if (!path) return;
+    const lines = seen.get(path) ?? new Map();
+    for (const m of String(text).matchAll(/^\s*(\d+)\| ?(.*)$/gm)) lines.set(Number(m[1]), m[2]);
+    if (lines.size) seen.set(path, lines);
+  };
+  const removedBy = (tool, a = {}) => {
+    const path = a.path, old = seen.get(path);
+    if (!path || !old) return [];
+    let before = [], after = [];
+    if (tool === "create_file" || tool === "write") { before = [...old.values()]; after = String(a.content ?? "").split("\n"); }
+    else if (tool === "replace_lines") {
+      for (let n = Number(a.start); n <= Number(a.end); n++) if (old.has(n)) before.push(old.get(n));
+      after = String(a.new_text ?? a.text ?? "").split("\n");
+    } else return [];
+    const keep = new Set(after.map((l) => l.trim()));
+    return before.map((l) => l.trim()).filter((l) => l && !keep.has(l));
+  };
+  const afterCall = (tool, a = {}, text = "") => {   // notes on what a call removed; then what is known of the file now
+    const removed = removedBy(tool, a);
+    if (tool === "create_file" || tool === "write") seen.set(a.path, new Map(String(a.content ?? "").split("\n").map((l, i) => [i + 1, l])));
+    else remember(a.path ?? String(text).match(/^(\S+): \d+ lines/)?.[1], text);
+    if (tool === "replace_lines") seen.delete(a.path), remember(a.path, text);
+    return removed.length ? [`REMOVED from ${a.path}: ${removed.map((l) => `"${short(l, 120)}"`).join("; ")}. If a removed line held a requirement (a docstring, a comment, a rule), the code must still meet it: put it back or keep it on the todo.`] : [];
+  };
   // the names LFM guesses (pi's own tools, shell commands) when the real one is not the one it expects: ladder-1m step-1,
   // 71 calls to read, ls, find... while the tools were hidden
   const alias = (name, a = {}) => {
@@ -175,8 +220,8 @@ export function installStepCards(pi, opts) {
   };
   // the factual half of the card, filled by the harness: what the result showed, and for a test run, whether it matched
   // the last expectation (checked once)
-  const check = (tool, text, isError, card) => {
-    const notes = [], ts = testSummary(text), hyp = card?.hypothesis ?? "", exp = card?.expect ?? "";
+  const check = (tool, text, isError, card, args = {}) => {
+    const notes = isError ? [] : afterCall(tool, args, text), ts = testSummary(text), hyp = card?.hypothesis ?? "", exp = card?.expect ?? "";
     let got, verdict = "seen";
     if (isError) got = `${tool} error: ${short(text, 140)}`;
     else if (ts) {
@@ -225,7 +270,7 @@ export function installStepCards(pi, opts) {
       const outcome = await ctx.executeTool(real, realArgs, { signal });
       const content = outcome?.result?.content ?? [];
       const text = content.filter((c) => c?.type === "text").map((c) => c.text || "").join("\n");
-      const notes = check(real, text, !!outcome?.isError, card);
+      const notes = check(real, text, !!outcome?.isError, card, realArgs);
       if (!testSummary(text) && exp && !outcome?.isError) notes.push(`You expected: ${exp}. Compare it with the output above.`);
       const out = [...content];
       if (notes.length) out.push({ type: "text", text: `\n[harness check] ${notes.join(" ")}` });
@@ -236,8 +281,7 @@ export function installStepCards(pi, opts) {
   pi.on("before_agent_start", (event) => {
     if (typeof event?.systemPrompt !== "string") return undefined;
     if (!opts.step) return { systemPrompt: `${event.systemPrompt}\n\n${METHOD}` };
-    const list = runnable().map((t) => `- ${t.name} (${Object.keys(t.parameters?.properties ?? {}).join(", ")}): ${short(t.description, 140)}`);
-    return { systemPrompt: `${event.systemPrompt}\n\n${METHOD_STEP}\n\nTools the step tool can run (tool, then args):\n${list.join("\n")}` };
+    return { systemPrompt: `${event.systemPrompt}\n\n${METHOD_STEP}` };
   });
 
   pi.on("message_end", (event) => {
@@ -257,6 +301,13 @@ export function installStepCards(pi, opts) {
       try { o = j && JSON.parse(j[1]); } catch {}
       // cards-10: LFM writes its whole state as one JSON object (learned, hypothesis, expect, todo, done, plan); with a
       // tool_call in it, that is the step: record the card and todo, make the call
+      // step-2: the step written as flat JSON text: {"hypothesis", "expect", "tool", "args"}
+      if (opts.step && o && typeof o === "object" && typeof o.tool === "string" && o.tool.trim()) {
+        let args = o.args ?? o.arguments ?? {};
+        if (typeof args === "string") { try { args = JSON.parse(args); } catch { args = {}; } }
+        const call = { hypothesis: String(o.hypothesis ?? ""), expect: String(o.expect ?? ""), tool: o.tool.trim(), args };
+        return { message: { ...m, content: [{ type: "toolCall", id: `sc_${Date.now()}`, name: "step", arguments: call }], stopReason: "toolUse" } };
+      }
       const tc = o && typeof o === "object" ? (o.tool_call ?? o.toolCall ?? o.action ?? o.call) : null;
       const tname = tc && typeof tc === "object" ? String(tc.name ?? tc.tool ?? tc.tool_name ?? "") : "";
       if (tname && opts.step && !OWN.includes(tname)) {
@@ -313,7 +364,7 @@ export function installStepCards(pi, opts) {
     if (opts.step) {   // a direct call (not step's own, not plan): the harness still fills its half of the card
       if (event?.parentToolCallId || OWN.includes(event?.toolName)) return undefined;
       const text = (event?.content || []).filter((c) => c?.type === "text").map((c) => c.text || "").join("\n");
-      const notes = check(event?.toolName ?? "tool", text, !!event?.isError, s.card);
+      const notes = check(event?.toolName ?? "tool", text, !!event?.isError, s.card, event?.input ?? {});
       return notes.length ? { content: [...(event.content || []), { type: "text", text: `\n[harness check] ${notes.join(" ")}` }] } : undefined;
     }
     if (!s.cardless.has(event?.toolCallId)) return undefined;

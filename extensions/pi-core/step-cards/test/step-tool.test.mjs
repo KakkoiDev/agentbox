@@ -9,7 +9,8 @@ function fakePi() {
   p.on = (e, h) => { (handlers[e] ||= []).push(h); };
   p.fire = (e, ev, ctx) => (handlers[e] || []).map(h => h(ev, ctx)).find(r => r !== undefined);
   p.registerTool = t => { p.tools[t.name] = t; };
-  p.getAllTools = () => [{ name: "view_file", description: "Show a file with line numbers", parameters: { properties: { path: {}, start: {}, end: {} } } },
+  p.getActiveTools = () => ["view_file", "run_tests", "bash", "plan", "step"];
+  p.getAllTools = () => [{ name: "ls", description: "pi's own, inactive", parameters: { properties: { path: {} } } }, { name: "read", description: "pi's own, inactive", parameters: { properties: { path: {} } } },{ name: "view_file", description: "Show a file with line numbers", parameters: { properties: { path: {}, start: {}, end: {} } } },
     { name: "run_tests", description: "Run the tests", parameters: { properties: {} } }, { name: "bash", description: "Run a shell command", parameters: { properties: { command: {} } } }, { name: "plan", description: "", parameters: { properties: {} } },
     p.tools.step];
   return p;
@@ -83,13 +84,46 @@ test("two surprises in a row ask to step back; tests passing ask to mark the tod
   assert.doesNotMatch(notebookText(pi.state), /Step back/);
 });
 
-test("the system prompt teaches step and lists the tools it can run with their arguments", () => {
+test("step-2 run: the system prompt teaches step and lists no tools (it listed pi's inactive ls and read: LFM called them)", () => {
   const pi = fakePi(); installStepCards(pi, options({ AGENTBOX_CARDS: "step" }));
   const r = pi.fire("before_agent_start", { systemPrompt: "base" }, ctx);
   assert.match(r.systemPrompt, /do every step by calling the step tool/);
-  assert.match(r.systemPrompt, /- view_file \(path, start, end\): Show a file with line numbers/);
-  assert.doesNotMatch(r.systemPrompt, /- plan \(|- step \(/);
+  assert.doesNotMatch(r.systemPrompt, /- ls \(|- read \(/);
   assert.doesNotMatch(r.systemPrompt, /learned/);
+});
+
+test("step-2 run: ls, read and find are mapped even though pi registers inactive tools of those names", () => {
+  const pi = fakePi(); installStepCards(pi, options({ AGENTBOX_CARDS: "step" }));
+  const r = pi.fire("message_end", { message: { role: "assistant", content: [{ type: "toolCall", id: "a", name: "ls", arguments: { path: ".", limit: 20 } }] } }, ctx);
+  assert.deepEqual([r.message.content[0].name, r.message.content[0].arguments], ["bash", { command: "ls -la ." }]);
+});
+
+test("step-2 run: a flat JSON step written as text (hypothesis, expect, tool, args) becomes a step call", () => {
+  const pi = fakePi(); installStepCards(pi, options({ AGENTBOX_CARDS: "step" }));
+  const text = '\n\n{\n  "hypothesis": "read the test",\n  "expect": "greet(\'Ada\')",\n  "tool": "bash",\n  "args": {\n    "command": "cat test_greet.py"\n  }\n}';
+  const r = pi.fire("message_end", { message: { role: "assistant", stopReason: "stop", content: [{ type: "text", text }] } }, ctx);
+  assert.equal(r.message.content[0].name, "step");
+  assert.deepEqual(r.message.content[0].arguments, { hypothesis: "read the test", expect: "greet('Ada')", tool: "bash", args: { command: "cat test_greet.py" } });
+  assert.equal(r.message.stopReason, "toolUse");
+});
+
+test("step-2 run (write-greet): when a call rewrites a file, the harness shows the lines it removed", () => {
+  const pi = fakePi(); installStepCards(pi, options({ AGENTBOX_CARDS: "step" }));
+  pi.fire("tool_result", { toolCallId: "v", toolName: "view_file", content: [{ type: "text", text: 'greet.py: 3 lines\n1| def greet(name):\n2|     """Return "Hello, <name>!"; with an empty name, return "Hello, world!"."""\n3|     raise NotImplementedError' }] }, ctx);
+  const r = pi.fire("tool_result", { toolCallId: "c", toolName: "create_file", input: { path: "greet.py", content: 'def greet(name: str) -> str:\n    """Return a greeting message for the given name."""\n    return f"Hello, {name}!"\n' }, content: [{ type: "text", text: "wrote greet.py (3 lines)" }] }, ctx);
+  const t = r.content.at(-1).text;
+  assert.match(t, /REMOVED from greet\.py/);
+  assert.match(t, /with an empty name, return "Hello, world!"/);
+  assert.match(t, /requirement/);
+});
+
+test("step-2 run (write-greet): a todo of actions (list files, run tests) is sent back: the todo is the requirements", async () => {
+  const pi = fakePi(); installStepCards(pi, options({ AGENTBOX_CARDS: "step" }));
+  const r = await pi.tools.plan.execute("p", { goal: "implement greet", todo: ["List files in the current directory", "Read the test file", "Implement greet", "Run tests to verify they pass", "Provide summary of changes"] });
+  assert.match(r.content[0].text, /These are actions, not requirements/);
+  assert.equal(pi.state.todo.length, 0, "not kept");
+  const ok = await pi.tools.plan.execute("p2", { goal: "implement greet", todo: ["greet('Ada') returns 'Hello, Ada!'", "an empty name returns 'Hello, world!'"] });
+  assert.match(ok.content[0].text, /\[ \] 2\. an empty name/);
 });
 
 test("step-1 run (71 made-up tool names): the other tools stay declared; step hides nothing", () => {
