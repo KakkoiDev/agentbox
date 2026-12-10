@@ -7,16 +7,27 @@
 // (find, recursive grep/rg, ls -R, tree, du, fd, mdfind, locate; pi's find/grep/ls tools) aimed outside the folder pi
 // works in is refused, with a note to answer from what it has. Reading one named file elsewhere is not a search and is
 // left to the sandbox. Extra allowed roots: PI_STAY_INSIDE_ROOTS (colon-separated). Off: PI_STAY_INSIDE=off.
-import { realpathSync } from "node:fs";
+import { existsSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
-import { isAbsolute, resolve, sep } from "node:path";
+import { basename, isAbsolute, join, resolve, sep } from "node:path";
 
 export const reason = root => `[stay-inside] Blocked: that searches outside this task's folder (${root}). Everything ` +
   "this task needs is in that folder and in what you were given; nothing elsewhere on this computer belongs to it, and " +
   "there are no hidden copies, tests or answers to find. Work with what you have and give your answer now; if something " +
   "is really missing, say what in one line.";
 
-const real = p => { try { return realpathSync(p); } catch { return resolve(p); } };
+// The real path; for a path that does not exist yet, its nearest existing folder's real path plus the rest (on macOS /tmp
+// is /private/tmp: a new file under a linked folder must still count as inside it).
+const real = p => {
+  let head = resolve(p), tail = "";
+  for (;;) {
+    try { return realpathSync(head) + tail; } catch {}
+    const up = resolve(head, "..");
+    if (up === head) return resolve(p);
+    tail = sep + basename(head) + tail;
+    head = up;
+  }
+};
 
 export function options(env = process.env, cwd = process.cwd()) {
   if ((env.PI_STAY_INSIDE ?? "").trim() === "off") return null;
@@ -68,6 +79,32 @@ export function blocked(event, opts) {
   return [];
 }
 
+// 2026-12-09 (LFM2.5 on agentic-v3): it dropped "<task>/workspace" from its paths and read and wrote one folder up; the
+// sandbox refused (ENOENT, "Operation not permitted") and the model concluded it had no permission and gave up (two of
+// three tasks). Reads elsewhere stay allowed (granted folders); a failed one outside the folder gets a note on where the
+// task's files are.
+const MISSING = /ENOENT|EPERM|EACCES|no such file|operation not permitted|permission denied/i;
+const FILE_TOOLS = new Set(["read", "write", "edit", "ls", "find", "grep"]);
+
+export function wrongPlace(event, opts) {
+  if (!event?.isError) return null;
+  const text = (event.content || []).map(c => c?.text || "").join("\n");
+  if (!MISSING.test(text)) return null;
+  const input = event.input || {};
+  let paths = [];
+  if (FILE_TOOLS.has(event.toolName)) paths = [input.path ?? input.file_path].filter(Boolean);
+  else if (event.toolName === "bash") {
+    paths = (String(input.command || "").match(/(?:^|[\s'"=>])(?:\/|~\/)[^\s'"<>|;&)]+/g) || [])
+      .map(s => s.replace(/^[\s'"=>]/, "")).filter(p => !p.startsWith("/dev/"));
+  }
+  const out = paths.filter(p => !inside(p, opts));
+  if (!out.length) return null;
+  const root = opts.roots[0];
+  const here = out.map(p => basename(p)).find(n => n && existsSync(join(root, n)));
+  return `[stay-inside] ${out[0]} is outside this task's folder. The task's files are in ${root}` +
+    (here ? ` (this one is ${join(root, here)})` : "") + `: use paths relative to that folder, like \`${here || "file.py"}\`.`;
+}
+
 export function installStayInside(pi, opts = options()) {
   if (!opts) return;
   let refused = 0;
@@ -76,5 +113,9 @@ export function installStayInside(pi, opts = options()) {
     if (!out.length) return undefined;
     refused++;
     return { block: true, reason: reason(opts.roots[0]) + (refused > 2 ? " This is the " + refused + "th refusal: answer now." : "") };
+  });
+  pi.on("tool_result", event => {
+    const note = wrongPlace(event, opts);
+    return note ? { content: [...(event.content || []), { type: "text", text: `\n${note}` }] } : undefined;
   });
 }

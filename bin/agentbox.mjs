@@ -58,6 +58,9 @@ const PARTS = {
   "kits": join(PKG, "extensions/kits/index.ts"),
   // 2026-12-07: push and pull requests on the person's own GitHub account through a broker outside the sandbox (--github)
   "github": join(PKG, "extensions/github/index.ts"),
+  // 2026-12-09: line-number file tools (the lt CLI, tools/lt) in place of read/edit/write for small models (LFM); on for
+  // every run, it switches tools only for those models and only when lt is installed (agentbox doctor)
+  "small-tools": join(PKG, "extensions/pi-core/small-tools/index.ts"),
 };
 
 const HELP = `agentbox ${VERSION}: the pi coding agent in a macOS sandbox, set up for the model you give it
@@ -297,6 +300,8 @@ function extensionsFor(model, extra = []) {
   // AGENTBOX_STAY_INSIDE=1): Flint 1.1 spent most of some tasks searching / for hidden tests despite a rule against it
   if (process.env.AGENTBOX_STAY_INSIDE === "1" && !extra.includes("stay-inside"))
     always.push({ part: "stay-inside", path: PARTS["stay-inside"], why: "unattended run: searches stay in the project (AGENTBOX_STAY_INSIDE=1)" });
+  if (process.env.AGENTBOX_SMALL_TOOLS !== "off" && !extra.includes("small-tools"))
+    always.push({ part: "small-tools", path: PARTS["small-tools"], why: "line-number file tools for small models (LFM): edits without quoting old text" });
   return [...parts.map((p) => ({ part: p.part, path: PARTS[p.part], why: p.why })), ...always,
     ...extra.map((e) => ({ part: PARTS[e] ? e : "config", path: PARTS[e] ?? resolve(e.replace(/^~/, HOME)), why: "added in your config" }))];
 }

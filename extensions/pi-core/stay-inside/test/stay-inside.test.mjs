@@ -44,3 +44,37 @@ test("the hook blocks with the note", () => {
   assert.match(r.reason, /stay-inside.*answer now|give your answer now/s);
   assert.equal(h.tool_call({ toolName: "bash", input: { command: "ls" } }), undefined);
 });
+
+// 2026-12-09 (LFM2.5 on agentic-v3): it dropped "<task>/workspace" from its paths and read and wrote one folder up; the
+// sandbox refused ("Operation not permitted", ENOENT) and the model concluded it had no permission and gave up. A failed
+// file access outside the task's folder now says where the files are.
+import { writeFileSync } from "node:fs";
+import { wrongPlace } from "../stay-inside.mjs";
+
+test("a failed access one folder up says where the task's files are", () => {
+  writeFileSync(join(ws, "cache.py"), "x");
+  const up = join(ws, "..");
+  for (const ev of [
+    { toolName: "read", input: { path: `${up}/cache.py` }, isError: true, content: [{ type: "text", text: `ENOENT: no such file or directory, access '${up}/cache.py'` }] },
+    { toolName: "write", input: { path: `${up}/cache.py`, content: "y" }, isError: true, content: [{ type: "text", text: `EPERM: operation not permitted, open '${up}/cache.py'` }] },
+    { toolName: "bash", input: { command: `cat > ${up}/cache.py << 'EOF'\nx\nEOF` }, isError: true, content: [{ type: "text", text: "/bin/bash: cache.py: Operation not permitted" }] },
+  ]) {
+    const note = wrongPlace(ev, opts);
+    assert.ok(note && note.includes(ws) && note.includes(`${ws}/cache.py`), `${ev.toolName}: ${note}`);
+    assert.ok(/relative/.test(note));
+  }
+});
+
+test("errors inside the folder, other errors and successes get no note", () => {
+  assert.equal(wrongPlace({ toolName: "read", input: { path: join(ws, "nope.py") }, isError: true, content: [{ type: "text", text: "ENOENT" }] }, opts), null);
+  assert.equal(wrongPlace({ toolName: "read", input: { path: "/etc/hosts" }, isError: false, content: [] }, opts), null);
+  assert.equal(wrongPlace({ toolName: "bash", input: { command: "python3 -m unittest" }, isError: true, content: [{ type: "text", text: "FAILED (failures=1)" }] }, opts), null);
+});
+
+test("the note is added to the tool's result", () => {
+  const handlers = {};
+  installStayInside({ on: (n, f) => { handlers[n] = f; } }, opts);
+  const r = handlers.tool_result({ toolName: "read", input: { path: "/elsewhere/cache.py" }, isError: true, content: [{ type: "text", text: "ENOENT: no such file" }] });
+  assert.equal(r.content[0].text, "ENOENT: no such file");
+  assert.ok(r.content.at(-1).text.includes(ws));
+});
