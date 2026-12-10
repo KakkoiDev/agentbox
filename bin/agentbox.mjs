@@ -54,6 +54,9 @@ const PARTS = {
   // (graphify) and web search/fetch (ddgs); both need their venv in ~/.local/share/agentbox-tools
   "repo-graph": join(PKG, "extensions/repo-graph/index.ts"),
   "web": join(PKG, "extensions/web/index.ts"),
+  // 2026-12-10: the card is the thinking (owner): hypothesis + expectation before each call, the harness keeps the notebook.
+  // On with AGENTBOX_CARDS=1 (an experiment: agentbench benches/ladder.py)
+  "step-cards": join(PKG, "extensions/pi-core/step-cards/index.ts"),
   // 2026-12-07: pre-made solutions first (the owner's kits, then libraries online) and the rules for the kind of project
   // (new / on the house stack / legacy, decided by lib/stack.mjs). On for every model; AGENTBOX_KITS=0 turns it off.
   "kits": join(PKG, "extensions/kits/index.ts"),
@@ -303,6 +306,8 @@ function extensionsFor(model, extra = []) {
   // AGENTBOX_STAY_INSIDE=1): Flint 1.1 spent most of some tasks searching / for hidden tests despite a rule against it
   if (process.env.AGENTBOX_STAY_INSIDE === "1" && !extra.includes("stay-inside"))
     always.push({ part: "stay-inside", path: PARTS["stay-inside"], why: "unattended run: searches stay in the project (AGENTBOX_STAY_INSIDE=1)" });
+  if (process.env.AGENTBOX_CARDS === "1" && !extra.includes("step-cards"))
+    always.push({ part: "step-cards", path: PARTS["step-cards"], why: "the card is the thinking; the harness keeps the notebook (AGENTBOX_CARDS=1)" });
   if (process.env.AGENTBOX_SMALL_TOOLS !== "off" && !extra.includes("small-tools"))
     always.push({ part: "small-tools", path: PARTS["small-tools"], why: "line-number file tools for small models (LFM): edits without quoting old text" });
   return [...parts.map((p) => ({ part: p.part, path: PARTS[p.part], why: p.why })), ...always,

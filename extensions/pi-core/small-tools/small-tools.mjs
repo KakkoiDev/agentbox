@@ -62,7 +62,7 @@ export function prepare(name, raw) {
 }
 
 export function options(env = process.env) {
-  return { mode: (env.AGENTBOX_SMALL_TOOLS ?? "auto").trim(), lt: env.AGENTBOX_LT || join(homedir(), ".local/share/agentbox-tools/lt") };
+  return { mode: (env.AGENTBOX_SMALL_TOOLS ?? "auto").trim(), lt: env.AGENTBOX_LT || join(homedir(), ".local/share/agentbox-tools/lt"), cards: env.AGENTBOX_CARDS === "1" };
 }
 
 function runLt(lt, cwd, args, stdin, signal) {
@@ -73,11 +73,22 @@ function runLt(lt, cwd, args, stdin, signal) {
   });
 }
 
+// step-cards (AGENTBOX_CARDS=1): the card rides in every call: what the model expects and why, and what it learned
+// from the last result (written as text, LFM ended on the card instead of calling: ladder-1m cards-1..3, 0-1/5)
+export const CARD_FIELDS = {
+  learned: { type: "string", description: "What the last result showed, one line: confirmed / refuted / new - the fact" },
+  hypothesis: { type: "string", description: "The one thing you believe that this call can prove wrong" },
+  expect: { type: "string", description: "What this call will show if you are right" },
+};
+// optional: required card fields cost a turn per forgotten card (ladder-1m cards-6: 20 calls refused); step-cards notes
+// a missing card in the result instead
+export const withCard = (params) => ({ ...params, properties: { ...params.properties, ...CARD_FIELDS } });
+
 export function installSmallTools(pi, opts = options()) {
   if (opts.mode === "off") return;
   for (const t of TOOLS) {
     pi.registerTool({
-      name: t.name, label: t.label, description: t.description, parameters: t.parameters, defaultActive: false,
+      name: t.name, label: t.label, description: t.description, parameters: opts.cards ? withCard(t.parameters) : t.parameters, defaultActive: false,
       prepareArguments: raw => prepare(t.name, raw),
       async execute(_id, params, signal, _update, ctx) {
         const p = prepare(t.name, params);
@@ -92,7 +103,9 @@ export function installSmallTools(pi, opts = options()) {
     const id = String(ctx?.model?.id ?? "");
     on = false;
     if (!existsSync(opts.lt)) return undefined;
-    if (opts.mode === "on" || (opts.mode === "auto" && SMALL.some(r => r.test(id)))) { pi.setActiveTools([...TOOL_NAMES, "bash"]); on = true; }
+    if (opts.mode === "on" || (opts.mode === "auto" && SMALL.some(r => r.test(id)))) { // keep tools other parts added (step-cards' plan); drop only pi's read/edit/write
+      const kept = (pi.getActiveTools?.() ?? []).filter(t => !["read", "edit", "write", "bash", ...TOOL_NAMES].includes(t));
+      pi.setActiveTools([...TOOL_NAMES, "bash", ...kept]); on = true; }
     return undefined;
   });
   // #99: LFM cd'd to the folder above the task folder; the sandbox said "Operation not permitted" and nothing more

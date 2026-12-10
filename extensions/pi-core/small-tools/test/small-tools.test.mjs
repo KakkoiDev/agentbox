@@ -85,3 +85,20 @@ test("a failed bash command that cd'd out of the task folder is told where the t
   other.fire("before_agent_start", {}, ctx("gpt-oss:20b", "/r/task/workspace"));
   assert.equal(other.fire("tool_result", ev("cd /r && ls"), ctx("gpt-oss:20b", "/r/task/workspace")), undefined);
 });
+
+test("with AGENTBOX_CARDS=1 every line tool takes hypothesis, expect and learned, none required", () => {
+  const pi = fakePi(); installSmallTools(pi, options({ AGENTBOX_LT: LT, AGENTBOX_CARDS: "1" }));
+  for (const name of TOOL_NAMES) {
+    const p = pi.tools[name].parameters;
+    assert.ok(p.properties.hypothesis && p.properties.expect && p.properties.learned, name);
+    assert.ok(!(p.required ?? []).some(r => ["hypothesis", "expect", "learned"].includes(r)), name);
+  }
+  const plain = fakePi(); installSmallTools(plain, options({ AGENTBOX_LT: LT }));
+  assert.equal(plain.tools.view_file.parameters.properties.hypothesis, undefined);
+});
+
+test("other parts' tools stay active (step-cards' plan)", () => {
+  const pi = fakePi(); pi.setActiveTools(["read", "bash", "edit", "write", "plan"]); installSmallTools(pi, options({ AGENTBOX_LT: LT }));
+  pi.fire("before_agent_start", { systemPrompt: "x" }, ctx("lfm2.5:8b-a1b"));
+  assert.ok(pi.active.includes("plan") && !pi.active.includes("read"));
+});
