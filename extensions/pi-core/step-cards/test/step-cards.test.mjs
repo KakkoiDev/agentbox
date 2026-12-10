@@ -32,7 +32,7 @@ test("the method goes in the system prompt", () => {
   const r = pi.fire("before_agent_start", { systemPrompt: "base" }, ctx);
   assert.match(r.systemPrompt, /^base/);
   assert.match(r.systemPrompt, /hypothesis \(what you believe\), expect \(what the call will show/);
-  assert.match(r.systemPrompt, /calling the plan tool with the goal and the todo list/);
+  assert.match(r.systemPrompt, /Start by calling the plan tool once with the goal and the todo list/);
   assert.doesNotMatch(r.systemPrompt, /\{"/, "no calls written as text (LFM copies them)");
 });
 
@@ -140,4 +140,37 @@ test("cards-7 run: plan takes done as one number or a string, and todo as one st
   r = await pi.tools.plan.execute("p3", { done: "2" });
   assert.match(r.content[0].text, /\[x\] 2\. fix add/);
   assert.equal(pi.tools.plan.parameters.properties.done.type, undefined);
+});
+
+test("cards-9 run: the goal is set once; plan called again with only a new 'goal' is a next step, and is told to act", async () => {
+  const pi = piWithTools(); installStepCards(pi, options({ AGENTBOX_CARDS: "1" }));
+  await pi.tools.plan.execute("p1", { goal: "fix largest", todo: ["return None for []", "work for negatives"] });
+  const r = await pi.tools.plan.execute("p2", { goal: "First view stats.py, then run the tests" });
+  assert.equal(pi.state.goal, "fix largest");
+  assert.match(r.content[0].text, /^Noted\. Now act/);
+  assert.ok(r.content[0].text.length < 300, "a short answer, not the whole notebook again");
+  assert.match(notebookText(pi.state), /NEXT STEP: First view stats.py/);
+});
+
+test("cards-10 run: LFM's JSON state with a tool_call becomes that call, and its card and todo are recorded", () => {
+  const pi = piWithTools(); installStepCards(pi, options({ AGENTBOX_CARDS: "1" }));
+  const text = JSON.stringify({ learned: "confirmed - add returns a - b", hypothesis: "a + b on line 3 fixes it", expect: "OK",
+    todo: ["run tests", "fix add"], done: [1], tool_call: { name: "replace_lines", arguments: { path: "calc.py", start: 3, end: 3, new_text: "    return a + b" } } });
+  const r = pi.fire("message_end", { message: asst(text) }, ctx);
+  const call = r.message.content.find(c => c.type === "toolCall");
+  assert.equal(call.name, "replace_lines");
+  assert.equal(call.arguments.start, 3);
+  assert.equal(r.message.stopReason, "toolUse");
+  const nb = notebookText(pi.state);
+  assert.match(nb, /\(confirmed\) add returns a - b/);
+  assert.match(nb, /HYPOTHESIS: a \+ b on line 3 fixes it/);
+  assert.match(nb, /\[x\] 1\. run tests/);
+});
+
+test("cards-10 run: after the first plan, a plan call without done is a repeat: short answer", async () => {
+  const pi = piWithTools(); installStepCards(pi, options({ AGENTBOX_CARDS: "1" }));
+  await pi.tools.plan.execute("p1", { goal: "g", todo: ["a", "b"] });
+  const r = await pi.tools.plan.execute("p2", { goal: "First list files", todo: ["a", "b", "c"], done: [] });
+  assert.match(r.content[0].text, /^Noted\. Now act/);
+  assert.equal(pi.state.todo.length, 2);
 });

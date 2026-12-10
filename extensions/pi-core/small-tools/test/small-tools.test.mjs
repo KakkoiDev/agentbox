@@ -102,3 +102,19 @@ test("other parts' tools stay active (step-cards' plan)", () => {
   pi.fire("before_agent_start", { systemPrompt: "x" }, ctx("lfm2.5:8b-a1b"));
   assert.ok(pi.active.includes("plan") && !pi.active.includes("read"));
 });
+
+test("cards-9 run: a cd to a folder above the task folder (or a cut-off prefix of it) goes to the task folder", () => {
+  const pi = fakePi(); installSmallTools(pi, options({ AGENTBOX_LT: LT }));
+  pi.fire("before_agent_start", { systemPrompt: "x" }, ctx("lfm2.5:8b-a1b", "/r/run-2/fix/workspace"));
+  for (const [cmd, want] of [
+    ["cd /r/run- && python3 -m unittest", "cd /r/run-2/fix/workspace && python3 -m unittest"],
+    ["cd /r/run-2 && python3 -m unittest", "cd /r/run-2/fix/workspace && python3 -m unittest"],
+    ["pwd\ncd /r/run-2/fix\nls", "pwd\ncd /r/run-2/fix/workspace\nls"],
+    ["cd /r/run-2/fix/workspace && ls", "cd /r/run-2/fix/workspace && ls"],
+    ["cd /etc && ls", "cd /etc && ls"],
+    ["cd sub && ls", "cd sub && ls"]]) {
+    const ev = { toolName: "bash", input: { command: cmd } };
+    pi.fire("tool_call", ev, ctx("lfm2.5:8b-a1b", "/r/run-2/fix/workspace"));
+    assert.equal(ev.input.command, want, cmd);
+  }
+});

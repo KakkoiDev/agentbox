@@ -99,6 +99,20 @@ export function installSmallTools(pi, opts = options()) {
     });
   }
   let on = false;
+  // ladder-1m cards-9 (LFM): "cd <the run folder> && python3 -m unittest" (a folder above the task folder, or its path cut
+  // off) ran the tests in the wrong place three times in a row; such a cd goes to the task folder, as lt does for paths
+  pi.on("tool_call", (event, ctx) => {
+    if (!on || event?.toolName !== "bash" || typeof event?.input?.command !== "string") return undefined;
+    const root = ctx?.cwd;
+    if (!root) return undefined;
+    event.input.command = event.input.command.replace(/(^|[;&|\n]\s*)cd\s+("[^"]+"|'[^']+'|[^\s;&|]+)/g, (m, pre, raw) => {
+      const dir = raw.replace(/^["']|["']$/g, "").replace(/\/+$/, "");
+      const above = isAbsolute(dir) && dir !== root && (root.startsWith(dir + sep) || root.startsWith(dir));
+      return above ? `${pre}cd ${root}` : m;
+    });
+    return undefined;
+  });
+
   pi.on("before_agent_start", (_event, ctx) => {
     const id = String(ctx?.model?.id ?? "");
     on = false;

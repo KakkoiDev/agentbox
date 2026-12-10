@@ -18,8 +18,9 @@ export const METHOD = `## How to work: one small step at a time
 
 Work like a scientist. Keep your thinking short: each step is one tool call that tests one idea.
 
-- Start by calling the plan tool with the goal and the todo list (every requirement, also ones no test checks). Then read the test file and run the tests.
+- Start by calling the plan tool once with the goal and the todo list (every requirement, also ones no test checks). Then read the test file and run the tests.
 - Each file and test tool asks for hypothesis (what you believe), expect (what the call will show if you are right) and learned (what the last result showed). Fill them in short.
+- If you write your card as a JSON object instead, it must hold the call: a tool_call field with the tool's name and its arguments. A card without a call is a wasted turn.
 - One failure or todo item at a time. Edit only once a result has shown where the problem is; make the smallest change; then run the tests.
 - Never work out in your head what a tool can show you: run the test or read the file instead. A result that differs from your expect is the clue.
 - Mark finished items with the plan tool (done). What plan returns is true: do not re-check it.
@@ -71,6 +72,7 @@ export function notebookText(s) {
   if (s.goal) out.push(`GOAL: ${s.goal}`);
   if (s.todo.length) out.push("TODO:", ...s.todo.map((t, i) => `[${t.done ? "x" : " "}] ${i + 1}. ${t.text}`));
   if (s.facts.length) out.push("FACTS:", ...s.facts.slice(-12).map((f) => `- (${f.verdict}) ${f.fact}`));
+  if (s.next) out.push(`NEXT STEP: ${s.next}`);
   if (s.card) out.push(`LAST CARD: HYPOTHESIS: ${s.card.hypothesis} | EXPECT: ${s.card.expect ?? "(none)"}`);
   if (!s.goal) out.push("NEXT: call plan with the goal and the todo list, then read the tests and run them.");
   else if (s.refuted >= 2) out.push("NEXT: two hypotheses in a row were wrong. Step back: re-read the requirement and the test for this item, list what you know for sure, and form a new hypothesis from those facts only.");
@@ -104,7 +106,15 @@ export function installStepCards(pi, opts) {
       todo: { description: "Each requirement, one per item (first call): a list of strings" },
       done: { description: "Numbers of the items now finished: a list, or one number" } } },
     async execute(_id, p) {
-      if (p?.goal) s.goal = String(p.goal);
+      // LFM calls plan again and again with its next step as the goal (ladder-1m cards-9: 4-5 plan calls a task, ~3 s
+      // each): the goal stays the first one; a later goal is the next step, and the answer is short: act
+      const noDone = p?.done == null || p.done === "" || (Array.isArray(p.done) && !p.done.length);
+      const again = s.goal && noDone;   // cards-10: it re-sent goal and todo every time
+      if (again) {
+        if (p?.goal) s.next = String(p.goal);
+        return { content: [{ type: "text", text: `Noted. Now act: make the tool call for this step (view_file, run_tests, replace_lines...), with your card.` }] };
+      }
+      if (p?.goal && !s.goal) s.goal = String(p.goal);
       const todo = Array.isArray(p?.todo) ? p.todo : typeof p?.todo === "string" ? p.todo.split(/\n|;\s*/) : [];
       const items = todo.map((t) => String(t).replace(/^\s*([-*]|\d+[.)])\s*/, "").trim()).filter(Boolean);
       if (items.length) s.todo = items.map((t) => ({ text: t, done: false }));
@@ -129,6 +139,21 @@ export function installStepCards(pi, opts) {
       const j = text.match(/^\s*(\{[\s\S]*\})\s*$/);
       let o = null;
       try { o = j && JSON.parse(j[1]); } catch {}
+      // cards-10: LFM writes its whole state as one JSON object (learned, hypothesis, expect, todo, done, plan); with a
+      // tool_call in it, that is the step: record the card and todo, make the call
+      const tc = o && typeof o === "object" ? (o.tool_call ?? o.toolCall ?? o.action ?? o.call) : null;
+      const tname = tc && typeof tc === "object" ? String(tc.name ?? tc.tool ?? tc.tool_name ?? "") : "";
+      if (tname) {
+        if (!s.goal && (o.goal || o.plan)) s.goal = String(o.goal ?? o.plan);
+        if (!s.todo.length && Array.isArray(o.todo)) s.todo = o.todo.map((t) => ({ text: String(t), done: false }));
+        for (const d of Array.isArray(o.done) ? o.done : o.done != null && o.done !== "" ? [o.done] : []) tick(d);
+        const args = { ...(tc.arguments ?? tc.args ?? tc.parameters ?? {}) };
+        for (const k of ["learned", "hypothesis", "expect"]) if (o[k] != null && args[k] == null) args[k] = String(o[k]);
+        learn(args.learned);
+        if (args.hypothesis) s.card = { hypothesis: String(args.hypothesis), expect: args.expect ? String(args.expect) : null };
+        delete args.learned;   // recorded here; the tool's own record step skips it
+        return { message: { ...m, content: [{ type: "toolCall", id: `sc_${Date.now()}`, name: tname, arguments: args }], stopReason: "toolUse" } };
+      }
       if (o && typeof o === "object" && !Array.isArray(o) && ("todo" in o || "goal" in o || ("plan" in o && !("commands" in o))) &&
           Object.keys(o).every((k) => ["plan", "goal", "todo", "done", "analysis"].includes(k))) {
         const args = { goal: o.goal ?? o.plan, ...(o.todo !== undefined ? { todo: o.todo } : {}), ...(o.done !== undefined ? { done: o.done } : {}) };
