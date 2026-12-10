@@ -80,7 +80,7 @@ test("two surprises in a row ask to step back; tests passing ask to mark the tod
   for (const i of [1, 2]) await pi.tools.step.execute(`s${i}`, { hypothesis: "h", expect: "pass", tool: "run_tests" }, undefined, undefined, tctx({ run_tests: FAIL }));
   assert.match(notebookText(pi.state), /Step back/);
   const r = await pi.tools.step.execute("s3", { hypothesis: "fixed", expect: "pass", tool: "run_tests" }, undefined, undefined, tctx({ run_tests: OK }));
-  assert.match(r.content.map(c => c.text).join("\n"), /The tests pass\. Mark the finished items with plan \(done\), then reply with a short summary\./);
+  assert.match(r.content.map(c => c.text).join("\n"), /\[harness check\][^\n]*The tests pass\.$/);
   assert.doesNotMatch(notebookText(pi.state), /Step back/);
 });
 
@@ -237,7 +237,7 @@ test("step-4 run (write-greet): docstrings the model reads are pinned in the not
   assert.match(nb, /SPEC \(from the docstrings; the code must meet every part, also what no test checks\):\n- greet\.py greet: Return "Hello, <name>!"; with an empty name, return "Hello, world!"\./);
   assert.equal(nb.match(/- greet\.py greet:/g).length, 1, "once");
   const r = pi.fire("tool_result", { toolCallId: "t", toolName: "run_tests", content: [{ type: "text", text: OK }] }, ctx);
-  assert.match(r.content.at(-1).text, /The tests may not check everything: before you finish, check the code against each SPEC line/);
+  assert.match(r.content.at(-1).text, /The tests pass\.$/, "step-9 cart-two-bugs: 'check each SPEC line, run the tests again' looped (63 run_tests): no instruction, the probe gate at the end does it");
 });
 
 const pinCart = (pi) => pi.fire("tool_result", { toolCallId: "v", toolName: "view_file", content: [{ type: "text",
@@ -313,4 +313,49 @@ test("step-8 run (parse-duration: the spec was in the task, not a docstring): th
   assert.match(msg, /- parse_duration \(the task\): python3 -c "from duration import \*; print\(\.\.\.\)"/);
   assert.match(msg, /parse_duration\("2m5s"\)/);
   assert.match(msg, /parse_duration\(""\)/);
+});
+
+import { mkdtempSync as mkd, writeFileSync as wf, rmSync as rmd } from "node:fs";
+import { tmpdir as td } from "node:os";
+import { join as pj } from "node:path";
+const dirs = []; process.on("exit", () => { for (const d of dirs) try { rmd(d, { recursive: true, force: true }); } catch {} });
+const taskDir = () => { const d = mkd(pj(td(), "sc-restart-")); dirs.push(d);
+  wf(pj(d, "cart.py"), "class Cart:\n    def total(self):\n        return 0\n"); wf(pj(d, "test_cart.py"), "import unittest\n"); return d; };
+const call = (name, args) => ({ message: { role: "assistant", stopReason: "toolUse", content: [{ type: "toolCall", id: `c${Math.random()}`, name, arguments: args }] } });
+const history = (n) => [{ role: "user", content: [{ type: "text", text: "Fix cart.py" }] },
+  ...Array.from({ length: n }, (_, i) => [{ role: "assistant", content: [{ type: "toolCall", id: `h${i}`, name: "run_tests", arguments: {} }] },
+    { role: "toolResult", toolCallId: `h${i}`, toolName: "run_tests", content: [{ type: "text", text: "Ran 1 test\nOK" }] }]).flat()];
+
+test("step-9 run (cart-two-bugs: 63 run_tests after passing): the same call three times in a row restarts with a clean context", () => {
+  const d = taskDir(), c = { ...ctx, cwd: d };
+  const pi = fakePi(); installStepCards(pi, options({ AGENTBOX_CARDS: "step" }));
+  pi.fire("before_agent_start", { prompt: "Fix cart.py", systemPrompt: "base" }, c);
+  pi.fire("tool_result", { toolCallId: "t", toolName: "run_tests", content: [{ type: "text", text: OK }] }, c);
+  for (let i = 0; i < 3; i++) pi.fire("message_end", call("run_tests", {}), c);
+  const r = pi.fire("context", { messages: history(6) }, c);
+  const first = r.messages[0].content[0].text;
+  assert.match(first, /^Fix cart\.py\n\nRESTART/);
+  assert.match(first, /cart\.py:\n1\| class Cart:/, "the files as they are on disk");
+  assert.match(first, /Ran 1 test[\s\S]*OK/, "the last test output");
+  assert.match(first, /NOTEBOOK/);
+  assert.equal(r.messages.filter(m => m.role === "toolResult").length, 0, "the old turns are gone");
+  // later turns are kept after the restart point
+  const later = [...history(6), { role: "assistant", content: [{ type: "text", text: "The tests pass." }] }];
+  const r2 = pi.fire("context", { messages: later }, c);
+  assert.equal(r2.messages[1].content[0].text, "The tests pass.");
+});
+
+test("step mode: 15 calls without progress restart; an edit or a new test result is progress; at most two restarts", () => {
+  const d = taskDir(), c = { ...ctx, cwd: d };
+  const pi = fakePi(); installStepCards(pi, options({ AGENTBOX_CARDS: "step" }));
+  pi.fire("before_agent_start", { prompt: "Fix cart.py", systemPrompt: "base" }, c);
+  const views = (n) => { for (let i = 0; i < n; i++) pi.fire("message_end", call("view_file", { path: `f${i}.py` }), c); };
+  views(10);
+  pi.fire("tool_result", { toolCallId: "e", toolName: "replace_lines", input: { path: "cart.py", start: 3, end: 3, new_text: "        return 1" }, content: [{ type: "text", text: "replaced lines 3-3" }] }, c);
+  views(10);
+  assert.doesNotMatch(pi.fire("context", { messages: history(2) }, c).messages[0].content[0].text, /RESTART/);
+  views(5);
+  assert.match(pi.fire("context", { messages: history(3) }, c).messages[0].content[0].text, /RESTART/);
+  for (const n of [4, 5]) { views(15); pi.fire("context", { messages: history(n + 1) }, c); }
+  assert.equal(pi.state.restarts, 2);
 });

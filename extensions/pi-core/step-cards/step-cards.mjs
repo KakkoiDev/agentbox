@@ -1,3 +1,5 @@
+import { readdirSync, readFileSync, statSync } from "node:fs";
+import { join as joinPath } from "node:path";
 // step-cards (owner, 2026-12-10): "make the card be the thinking". The model gets no hidden thinking (each reply starts
 // with an empty one, PREFILL); what it writes before a tool call is a short card: a hypothesis it can be wrong about and
 // what it expects to see. The harness keeps the rest: the goal, the todo list and its state, the facts learned so far,
@@ -142,7 +144,8 @@ export function looseArgs(a) {
 
 export function installStepCards(pi, opts) {
   if (!opts.on) return;
-  const s = pi.state = { goal: null, todo: [], facts: [], card: null, refuted: 0, cardless: new Set(), uncalled: false, nudges: 0, step: !!opts.step, specs: [], specFns: [], probeNudges: 0 };
+  const s = pi.state = { goal: null, todo: [], facts: [], card: null, refuted: 0, cardless: new Set(), uncalled: false, nudges: 0, step: !!opts.step, specs: [], specFns: [], probeNudges: 0,
+    sinceProgress: 0, lastSig: null, sameRun: 0, restarts: 0, restartPending: false, cutLen: null, restartText: null, lastTests: null, lastTestText: "" };
 
   const tick = (d) => {
     const n = Number(d), item = Number.isInteger(n) ? s.todo[n - 1]
@@ -267,12 +270,16 @@ export function installStepCards(pi, opts) {
   };
   // the factual half of the card, filled by the harness: what the result showed, and for a test run, whether it matched
   // the last expectation (checked once)
+  const progress = () => { s.sinceProgress = 0; s.sameRun = 0; s.lastSig = null; };
   const check = (tool, text, isError, card, args = {}) => {
+    if (!isError && ["create_file", "write", "replace_lines", "insert_lines", "edit"].includes(tool)) progress();
     const notes = isError ? [] : afterCall(tool, args, text), ts = testSummary(text), hyp = card?.hypothesis ?? "", exp = card?.expect ?? "";
     let got, verdict = "seen";
     if (isError) got = `${tool} error: ${short(text, 140)}`;
     else if (ts) {
       got = ts.pass ? `tests: all ${ts.ran} pass` : `tests: ${ts.failed} of ${ts.ran} failed${ts.first ? ` (${ts.first})` : ""}`;
+      if (got !== s.lastTests) progress();
+      s.lastTests = got; s.lastTestText = String(text).slice(-1500);
       const wantPass = /\b(pass|passes|passing|ok|succeed|succeeds|green)\b/i.test(exp) && !/\b(fail|fails|failure|error)\b/i.test(exp);
       const wantFail = /\b(fail|fails|failure|failing|error|red)\b/i.test(exp);
       if (wantPass || wantFail) {
@@ -281,8 +288,9 @@ export function installStepCards(pi, opts) {
         notes.push(match ? "MATCH: as you expected." : `SURPRISE: you expected the tests to ${wantPass ? "pass" : "fail"}; ${ts.pass ? `all ${ts.ran} pass` : `${ts.failed} of ${ts.ran} failed`}. Your hypothesis was wrong or incomplete: the output above shows why.`);
       }
       if (ts.pass) {
-        notes.push(s.specs?.length ? "The tests pass. The tests may not check everything: before you finish, check the code against each SPEC line in the notebook; if one is not met, fix it and run the tests again. Then reply with a short summary."
-          : "The tests pass. Mark the finished items with plan (done), then reply with a short summary.");
+        // step-9 cart-two-bugs: "check each SPEC line ... run the tests again" looped (63 run_tests after passing); the
+        // probe gate at the end does the checking
+        notes.push("The tests pass.");
         s.passing = true; s.next = null;
         s.good = new Map([...seen].map(([f, lines]) => [f, new Map(lines)]));   // the files as they were when the tests passed
         s.changed = new Set();
@@ -367,6 +375,14 @@ export function installStepCards(pi, opts) {
   pi.on("message_end", (event) => {
     const m = event?.message;
     if (m?.role !== "assistant") return undefined;
+    // clean restart (the research's advice; ladder-2m: failing runs were 30-150 calls long, passing ones 10-30): the same
+    // call three times in a row, or 15 calls without an edit or a new test result
+    if (opts.step) for (const x of (m.content || []).filter((c) => c?.type === "toolCall")) {
+      const a = { ...(x.arguments || {}) }; delete a.hypothesis; delete a.expect; delete a.learned;
+      const sig = `${x.name} ${JSON.stringify(a)}`;
+      s.sameRun = sig === s.lastSig ? s.sameRun + 1 : 1; s.lastSig = sig; s.sinceProgress++;
+      if ((s.sameRun >= 3 || s.sinceProgress >= 15) && s.restarts < 2) s.restartPending = true;
+    }
     if (opts.step && (m.content || []).some((x) => x?.type === "toolCall" && alias(x.name, x.arguments)[0] !== x.name)) {
       const content = m.content.map((x) => { if (x?.type !== "toolCall") return x; const [name, args] = alias(x.name, x.arguments || {});
         return name === x.name ? x : { ...x, name, arguments: args }; });
@@ -469,9 +485,36 @@ export function installStepCards(pi, opts) {
     return { content: [...(event.content || []), { type: "text", text: opts.step ? "(Use the step tool for every action: hypothesis, expect, tool and args. The harness checks your expectation.)" : "(Card missing: give every call hypothesis and expect arguments, and learned for what the last result showed.)" }] };
   });
 
+  // what the restart starts from: the notebook, the files as they are on disk, the last test output
+  const restartText = (cwd) => {
+    const files = [];
+    let room = 6000;
+    try {
+      for (const f of readdirSync(cwd).filter((f) => /\.(py|txt|md|json|csv)$/.test(f) && !f.startsWith(".")).sort()) {
+        const p = joinPath(cwd, f);
+        if (!statSync(p).isFile() || statSync(p).size > 20000) continue;
+        const body = readFileSync(p, "utf8").split("\n").map((l, i) => `${i + 1}| ${l}`).join("\n");
+        if (body.length > room) break;
+        room -= body.length; files.push(`${f}:\n${body}`);
+      }
+    } catch {}
+    return ["RESTART: the earlier attempt went in circles, so its conversation was cleared. Start from what is known now.",
+      notebookText(s), files.length ? `THE FILES NOW:\n${files.join("\n\n")}` : "",
+      s.lastTestText ? `LAST TEST OUTPUT:\n${s.lastTestText}` : ""].filter(Boolean).join("\n\n");
+  };
+
   pi.on("context", (event, ctx) => {
-    const msgs = event?.messages;
+    let msgs = event?.messages;
     if (!Array.isArray(msgs)) return undefined;
+    if (opts.step && s.restartPending && s.restarts < 2) {
+      s.restartPending = false; s.restarts++; s.cutLen = msgs.length; s.restartText = restartText(ctx?.cwd ?? process.cwd());
+      s.sinceProgress = 0; s.sameRun = 0; s.lastSig = null;
+    }
+    if (opts.step && s.cutLen != null) {
+      const fi = msgs.findIndex((m) => m?.role === "user");
+      const task = fi >= 0 ? (typeof msgs[fi].content === "string" ? msgs[fi].content : (msgs[fi].content || []).filter((c) => c?.type === "text").map((c) => c.text).join("\n")) : "";
+      msgs = [...msgs.slice(0, Math.max(fi, 0)), { ...(msgs[fi] ?? { role: "user" }), content: [{ type: "text", text: `${task}\n\n${s.restartText}` }] }, ...msgs.slice(s.cutLen)];
+    }
     const resultIdx = msgs.map((m, i) => (m?.role === "toolResult" ? i : -1)).filter((i) => i >= 0);
     const old = new Set(resultIdx.slice(0, -KEEP_RESULTS));
     const out = msgs.map((m, i) => {
