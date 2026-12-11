@@ -25,7 +25,7 @@ export function installTrace(pi, { env = process.env, now = () => performance.no
   globalThis[TRACE_KEY] = trace;
   const calls = new Map(), requests = new Map();
   let turn = 0, request = 0, message = 0, generation = 0, lastSession, agent = 0;
-  let reasoningChars = 0, textChars = 0, firstReason = false, firstText = false;
+  let reasoningChars = 0, textChars = 0, firstReason = false, firstText = false, streamedChars = 0, firstAt;
   const session = ctx => {
     try { return ctx?.sessionManager?.getSessionId?.() ?? ctx?.sessionManager?.getSessionFile?.(); } catch { return undefined; }
   };
@@ -57,7 +57,7 @@ export function installTrace(pi, { env = process.env, now = () => performance.no
   on("turn_end", (e, ctx) => write("turn_end", ctx, { turn_index: e.turnIndex }, undefined, true));
   on("before_provider_request", (e, ctx) => {
     request++; generation++;
-    reasoningChars = textChars = 0; firstReason = firstText = false;
+    reasoningChars = textChars = streamedChars = 0; firstReason = firstText = false; firstAt = undefined;
     requests.set(request, now());
     const payload = e.payload;
     write("provider_request", ctx, { max_tokens: payload?.max_tokens ?? payload?.max_completion_tokens ?? payload?.options?.num_predict,
@@ -74,6 +74,7 @@ export function installTrace(pi, { env = process.env, now = () => performance.no
     const thinking = d.type === "thinking_delta", text = d.type === "text_delta";
     if (thinking) reasoningChars += chars(delta);
     if (text) textChars += chars(delta);
+    if (chars(delta)) { streamedChars += chars(delta); if (firstAt === undefined) firstAt = now(); }
     let first;
     if (thinking && !firstReason) { firstReason = true; first = "reasoning"; }
     if (text && !firstText) { firstText = true; first = "text"; }
@@ -81,9 +82,21 @@ export function installTrace(pi, { env = process.env, now = () => performance.no
       since_request_ms: requests.has(request) ? Math.round(now() - requests.get(request)) : undefined },
       { delta, toolCall: d.toolCall, error: d.error?.message }, false);
   });
+  // 2026-12-11 (owner: "capture insight on tok/sec"): per request, time to the first streamed token (prompt reading,
+  // with queueing and network) and the writing time after it; speeds only from tokens the provider reported
+  const speed = (m, end) => {
+    if (m.role !== "assistant" || !requests.has(request) || firstAt === undefined) return {};
+    const start = requests.get(request), first = firstAt - start, writeMs = end - firstAt, u = m.usage ?? {};
+    // pi's input already leaves out cache reads: the tokens actually read this request. Under 128 the time to the first
+    // token is overhead, not reading (4 tokens in 102 ms read as "39 tok/s"), so no reading speed is recorded
+    const fresh = u.input >= 128 ? u.input : undefined;
+    const rate = (n, ms) => Number.isFinite(n) && ms > 0 ? Math.round(n / (ms / 1000) * 10) / 10 : undefined;
+    return { first_token_ms: Math.round(first), write_ms: Math.round(writeMs), prefill_tok_s: rate(fresh, first),
+      output_tok_s: rate(u.output, writeMs), chars_per_s: rate(streamedChars, writeMs), streamed_chars: streamedChars };
+  };
   on("message_end", (e, ctx) => {
     const m = e.message ?? {};
-    write("message_end", ctx, { role: m.role, ...usage(m), stop_reason: m.stopReason,
+    write("message_end", ctx, { role: m.role, ...usage(m), ...speed(m, now()), stop_reason: m.stopReason,
       reasoning_chars_streamed: reasoningChars, text_chars_streamed: textChars,
       reasoning_chars_complete: m.role === "assistant" && Array.isArray(m.content)
         ? m.content.filter(p => p?.type === "thinking").reduce((n,p) => n + chars(p.thinking), 0) : undefined,

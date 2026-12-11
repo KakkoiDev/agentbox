@@ -151,12 +151,28 @@ agentbox trace list
 agentbox trace summary                 # JSON metrics for all runs
 agentbox trace summary RUN_ID
 agentbox trace compare                 # p50/p95 by model and thinking level; missing usage stays unknown
+agentbox trace speed [RUN_ID]          # one row per model request: tokens, time to first token, read and write tok/s (newest run by default)
 agentbox trace path RUN_ID             # inspect original JSONL locally
 AGENTBOX_TRACE=metadata agentbox -p 'request' -m MODEL
 AGENTBOX_TRACE=off agentbox -p 'request' -m MODEL
 ```
 
 Set `"trace": "metadata"` or `"trace": "off"` in `~/.config/agentbox/config.json` to change your default. Full mode is intended for local research: traces can contain private prompts, code, file contents, and tool output. Common credential patterns/fields are redacted on a best-effort basis; arbitrary secrets, especially split streaming deltas, can still appear. Never commit, publish or automatically upload these traces. Directories are 0700 and files 0600; the harness's existing writable state is not a tamper-proof audit vault. Keep the disk encrypted and use private encrypted backups if retaining indefinitely. There is no automatic deletion; monitor disk usage. A crash or SIGKILL may leave an incomplete final batch (up to roughly 100 ms for noncritical deltas); lifecycle/tool boundaries are flushed durably. A write error warns and stops recording without stopping the agent. Metadata mode omits content in these new traces, but does not disable Pi's existing session history. No hidden provider reasoning, external network logging, or telemetry service is added.
+
+**Token speed.** Every model request records, in metadata mode too:
+
+| Field | Meaning |
+|---|---|
+| `first_token_ms` | request sent to first streamed character: prompt reading plus queueing, model loading and network |
+| `prefill_tok_s` | new input tokens (pi leaves cache reads out of `input`) per second until the first token; only from 128 new tokens up, below that the time is overhead |
+| `write_ms`, `output_tok_s` | time after the first token, and reported output tokens (thinking included) per second of it |
+| `chars_per_s` | streamed characters per second of writing: works when a provider reports no tokens |
+
+`trace summary` adds `model_ms` (time waiting on the model; `tool_ms` is time in tools), `generations_timed` and the
+medians `output_tok_s_p50`, `prefill_tok_s_p50`, `first_token_ms_p50`; `trace compare` groups them by model and thinking
+level. Speeds come only from tokens the provider reported: none is made up. What to look for in `trace speed`: writing
+speed falling as `cached` grows (a long context slows the model), a first token that takes seconds for few new tokens
+(the model was reloaded, or memory swapped), and how the run's time splits between the model and the tools.
 
 A clean process shutdown is not proof of correctness. Compare groups only on equivalent tasks/hardware and use benchmark scores or saved build-judge outcomes to evaluate quality. Trace timings include instrumentation overhead and are not identical to untraced benchmarks.
 
