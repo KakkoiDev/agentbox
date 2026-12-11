@@ -1,5 +1,6 @@
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join as joinPath } from "node:path";
+import { traceDecision } from "../../../lib/trace.mjs";
 // step-cards (owner, 2026-12-10): "make the card be the thinking". The model gets no hidden thinking (each reply starts
 // with an empty one, PREFILL); what it writes before a tool call is a short card: a hypothesis it can be wrong about and
 // what it expects to see. The harness keeps the rest: the goal, the todo list and its state, the facts learned so far,
@@ -145,7 +146,7 @@ export function looseArgs(a) {
 export function installStepCards(pi, opts) {
   if (!opts.on) return;
   const s = pi.state = { goal: null, todo: [], facts: [], card: null, refuted: 0, cardless: new Set(), uncalled: false, nudges: 0, step: !!opts.step, specs: [], specFns: [], probeNudges: 0,
-    sinceProgress: 0, lastSig: null, sameRun: 0, restarts: 0, restartPending: false, cutLen: null, restartText: null, lastTests: null, lastTestText: "" };
+    sinceProgress: 0, plansSinceProgress: 0, lastSig: null, sameRun: 0, restarts: 0, restartPending: false, cutLen: null, restartText: null, lastTests: null, lastTestText: "" };
 
   const tick = (d) => {
     const n = Number(d), item = Number.isInteger(n) ? s.todo[n - 1]
@@ -270,7 +271,7 @@ export function installStepCards(pi, opts) {
   };
   // the factual half of the card, filled by the harness: what the result showed, and for a test run, whether it matched
   // the last expectation (checked once)
-  const progress = () => { s.sinceProgress = 0; s.sameRun = 0; s.lastSig = null; };
+  const progress = () => { s.sinceProgress = 0; s.plansSinceProgress = 0; s.sameRun = 0; s.lastSig = null; };
   const check = (tool, text, isError, card, args = {}) => {
     if (!isError && ["create_file", "write", "replace_lines", "insert_lines", "edit"].includes(tool)) progress();
     const notes = isError ? [] : afterCall(tool, args, text), ts = testSummary(text), hyp = card?.hypothesis ?? "", exp = card?.expect ?? "";
@@ -381,7 +382,12 @@ export function installStepCards(pi, opts) {
       const a = { ...(x.arguments || {}) }; delete a.hypothesis; delete a.expect; delete a.learned;
       const sig = `${x.name} ${JSON.stringify(a)}`;
       s.sameRun = sig === s.lastSig ? s.sameRun + 1 : 1; s.lastSig = sig; s.sinceProgress++;
-      if ((s.sameRun >= 3 || s.sinceProgress >= 15) && s.restarts < 2) s.restartPending = true;
+      // step10 rung 2: plan rewritten with new words each time (up to 20 plan calls a task) passed the same-call check
+      if (x.name === "plan") s.plansSinceProgress++;
+      if ((s.sameRun >= 3 || s.sinceProgress >= 15 || s.plansSinceProgress >= 4) && s.restarts < 2) {
+        s.restartPending = true;
+        s.restartWhy = s.sameRun >= 3 ? "same_call" : s.plansSinceProgress >= 4 ? "plan_loop" : "no_progress";
+      }
     }
     if (opts.step && (m.content || []).some((x) => x?.type === "toolCall" && alias(x.name, x.arguments)[0] !== x.name)) {
       const content = m.content.map((x) => { if (x?.type !== "toolCall") return x; const [name, args] = alias(x.name, x.arguments || {});
@@ -508,7 +514,10 @@ export function installStepCards(pi, opts) {
     if (!Array.isArray(msgs)) return undefined;
     if (opts.step && s.restartPending && s.restarts < 2) {
       s.restartPending = false; s.restarts++; s.cutLen = msgs.length; s.restartText = restartText(ctx?.cwd ?? process.cwd());
-      s.sinceProgress = 0; s.sameRun = 0; s.lastSig = null;
+      // step10: the restart only changes what the model sees, so the saved runs could not show it: record it
+      traceDecision("step-cards", "clean_restart", { restart: s.restarts, cut_messages: msgs.length, why: s.restartWhy,
+        restart_chars: s.restartText.length });
+      s.sinceProgress = 0; s.plansSinceProgress = 0; s.sameRun = 0; s.lastSig = null;
     }
     if (opts.step && s.cutLen != null) {
       const fi = msgs.findIndex((m) => m?.role === "user");

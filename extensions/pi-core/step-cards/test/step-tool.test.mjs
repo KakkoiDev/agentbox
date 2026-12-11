@@ -359,3 +359,34 @@ test("step mode: 15 calls without progress restart; an edit or a new test result
   for (const n of [4, 5]) { views(15); pi.fire("context", { messages: history(n + 1) }, c); }
   assert.equal(pi.state.restarts, 2);
 });
+
+test("step10 rung 2: plan rewritten again and again (up to 20 plan calls a task) restarts after 4 plans without progress", () => {
+  const d = taskDir(), c = { ...ctx, cwd: d };
+  const pi = fakePi(); installStepCards(pi, options({ AGENTBOX_CARDS: "step" }));
+  pi.fire("before_agent_start", { prompt: "Fix cart.py", systemPrompt: "base" }, c);
+  for (let i = 0; i < 3; i++) pi.fire("message_end", call("plan", { goal: `goal ${i}`, todo: [`t${i}`] }), c);
+  assert.doesNotMatch(pi.fire("context", { messages: history(2) }, c).messages[0].content[0].text, /RESTART/);
+  pi.fire("tool_result", { toolCallId: "e", toolName: "replace_lines", input: { path: "cart.py", start: 3, end: 3, new_text: "        return 1" }, content: [{ type: "text", text: "replaced lines 3-3" }] }, c);
+  for (let i = 0; i < 3; i++) pi.fire("message_end", call("plan", { goal: `again ${i}` }), c);
+  assert.doesNotMatch(pi.fire("context", { messages: history(3) }, c).messages[0].content[0].text, /RESTART/, "an edit resets the count");
+  pi.fire("message_end", call("plan", { goal: "once more" }), c);
+  assert.match(pi.fire("context", { messages: history(4) }, c).messages[0].content[0].text, /RESTART/);
+});
+
+test("step10 rung 2: each restart is written to the trace (it was not visible in the saved runs)", async () => {
+  const { TRACE_KEY } = await import("../../../../lib/trace.mjs");
+  const seen = [];
+  globalThis[TRACE_KEY] = { record: (event, meta) => seen.push({ event, ...meta }) };
+  try {
+    const d = taskDir(), c = { ...ctx, cwd: d };
+    const pi = fakePi(); installStepCards(pi, options({ AGENTBOX_CARDS: "step" }));
+    pi.fire("before_agent_start", { prompt: "Fix cart.py", systemPrompt: "base" }, c);
+    for (let i = 0; i < 3; i++) pi.fire("message_end", call("run_tests", {}), c);
+    pi.fire("context", { messages: history(6) }, c);
+    const r = seen.find(x => x.event === "harness_decision" && x.component === "step-cards");
+    assert.ok(r, "a harness_decision event");
+    assert.equal(r.decision, "clean_restart");
+    assert.equal(r.counts.restart, 1);
+    assert.equal(r.counts.cut_messages, 13);
+  } finally { delete globalThis[TRACE_KEY]; }
+});
