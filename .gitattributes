@@ -1,0 +1,2 @@
+# Unified diff context lines contain a single space on otherwise blank lines.
+docs/majorana/*.patch whitespace=-blank-at-eol

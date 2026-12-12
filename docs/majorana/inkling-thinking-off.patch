@@ -1,0 +1,189 @@
+--- a/common/parsers/inkling.cpp
++++ b/common/parsers/inkling.cpp
+@@ -101,27 +101,41 @@
+         { COMMON_CHAT_ROLE_TOOL,      "<|message_tool|>"   },
+     };
+ 
+-    if (inputs.has_continuation()) {
+-        const auto & msg = inputs.continue_msg;
+-
+-        data.generation_prompt.clear();
+-        if (!msg.reasoning_content.empty()) {
+-            data.generation_prompt = HEADER + THINK + msg.reasoning_content;
+-        }
+-        if (inputs.continue_final_message == COMMON_CHAT_CONTINUATION_CONTENT) {
+-            if (!data.generation_prompt.empty()) {
+-                data.generation_prompt += END;
+-            }
+-            data.generation_prompt += HEADER + TEXT + msg.render_content();
+-        }
+-
+-        data.prompt.append(data.generation_prompt);
+-    }
+-
+     auto has_tools           = inputs.tools.is_array() && !inputs.tools.empty();
+     auto has_response_format = !inputs.json_schema.is_null() && inputs.json_schema.is_object();
+     auto use_tools           = has_tools && inputs.tool_choice != COMMON_CHAT_TOOL_CHOICE_NONE;
+     auto extract_reasoning   = inputs.reasoning_format != COMMON_REASONING_FORMAT_NONE;
++    const bool allow_thinking = inputs.enable_thinking || inputs.has_continuation();
++
++    if (!inputs.enable_thinking && inputs.add_generation_prompt && !inputs.has_continuation()) {
++        // Inkling's template may leave generation open before the block type. Merely
++        // disabling extraction or setting effort to zero still lets it choose THINK.
++        // Keep tool selection open; its grammar below excludes thinking blocks.
++        const std::string prefix = HEADER + (use_tools && !has_response_format ? "" : TEXT);
++        if (data.generation_prompt.empty()) {
++            data.prompt.append(prefix);
++        } else {
++            data.prompt.replace_last(data.generation_prompt, prefix);
++        }
++        data.generation_prompt = prefix;
++    }
++
++    if (inputs.has_continuation()) {
++        const auto & msg = inputs.continue_msg;
++
++        data.generation_prompt.clear();
++        if (!msg.reasoning_content.empty()) {
++            data.generation_prompt = HEADER + THINK + msg.reasoning_content;
++        }
++        if (inputs.continue_final_message == COMMON_CHAT_CONTINUATION_CONTENT) {
++            if (!data.generation_prompt.empty()) {
++                data.generation_prompt += END;
++            }
++            data.generation_prompt += HEADER + TEXT + msg.render_content();
++        }
++
++        data.prompt.append(data.generation_prompt);
++    }
+ 
+     data.parser = build_chat_peg_parser(inputs.specials, [&](common_chat_peg_builder & p) {
+         auto header = p.token(HEADER);
+@@ -134,10 +148,10 @@
+ 
+         if (has_response_format) {
+             auto response_format = p.rule("response-format", p.content(p.schema(p.json(), "response-format-schema", inputs.json_schema)));
+-            return p.zero_or_more(header + thinking) + header + p.token(TEXT) + response_format + end;
+-        }
+-
+-        auto blocks = p.zero_or_more(header + (thinking | text));
++            return (allow_thinking ? p.zero_or_more(header + thinking) : p.eps()) + header + p.token(TEXT) + response_format + end;
++        }
++
++        auto blocks = p.zero_or_more(header + (allow_thinking ? (thinking | text) : text));
+ 
+         if (!use_tools) {
+             return blocks;
+@@ -150,7 +164,7 @@
+                                                << p.json_member("args", p.tool_args(p.json())) << p.tool_close(p.literal("}")) + end;
+         };
+ 
+-        if (inputs.tool_choice == COMMON_CHAT_TOOL_CHOICE_REQUIRED) {
++        if (inputs.tool_choice == COMMON_CHAT_TOOL_CHOICE_REQUIRED || !allow_thinking) {
+             auto tool_choice = p.choice();
+             foreach_function(inputs.tools, [&](size_t tool_index, const json & tool) {
+                 const auto & function = tool.at("function");
+@@ -163,7 +177,7 @@
+             });
+ 
+             auto calls = inputs.parallel_tool_calls ? tool_choice + p.zero_or_more(header + tool_choice) : tool_choice;
+-            return blocks + header + calls;
++            return blocks + (inputs.tool_choice == COMMON_CHAT_TOOL_CHOICE_REQUIRED ? header + calls : p.optional(header + calls));
+         }
+ 
+         auto name  = p.until(tool_json);
+@@ -178,7 +192,9 @@
+     if (has_response_format || use_tools) {
+         data.grammar_lazy = false;
+         data.grammar      = build_grammar([&](const common_grammar_builder & builder) {
+-            data.parser.build_grammar(builder, !has_response_format && inputs.tool_choice == COMMON_CHAT_TOOL_CHOICE_AUTO);
++            // Lazy tool-only grammar leaves other output unconstrained. Thinking-off
++            // needs the full block grammar, including the automatic text/tool choice.
++            data.parser.build_grammar(builder, allow_thinking && !has_response_format && inputs.tool_choice == COMMON_CHAT_TOOL_CHOICE_AUTO);
+         });
+     }
+ 
+--- a/tests/test-chat.cpp
++++ b/tests/test-chat.cpp
+@@ -8695,6 +8695,73 @@
+     assert_equals(U + T + "a" + E,                             render({ "a" }));
+ }
+ 
++// Turning thinking off must select the text block, rather than merely hiding reasoning.
++static void test_inkling2_no_thinking() {
++    common_chat_templates_ptr tmpls(common_chat_templates_init(nullptr, INKLING2_MIN_TEMPLATE));
++    common_chat_templates_inputs inputs;
++    common_chat_msg user;
++    user.role = "user";
++    user.content = "Return a function.";
++    inputs.messages = { user };
++    inputs.add_generation_prompt = true;
++    inputs.enable_thinking = false;
++    const auto off = common_chat_templates_apply(tmpls.get(), inputs);
++    assert_equals(std::string("<|message_model|><|content_text|>"), off.generation_prompt);
++    assert_equals(true, string_ends_with(off.prompt.str(), off.generation_prompt));
++
++    inputs.enable_thinking = true;
++    const auto on = common_chat_templates_apply(tmpls.get(), inputs);
++    assert_equals(std::string("<|message_model|>"), on.generation_prompt);
++    inputs.enable_thinking = false;
++    inputs.add_generation_prompt = false;
++    const auto history = common_chat_templates_apply(tmpls.get(), inputs);
++    assert_equals(on.generation_prompt, history.generation_prompt);
++    assert_equals(on.prompt.str(), history.prompt.str() + on.generation_prompt);
++
++    // Preserve tool routing when thinking is off: do not prefill a text block.
++    inputs.add_generation_prompt = true;
++    inputs.tools = { get_time_tool };
++    const auto tool = common_chat_templates_apply(tmpls.get(), inputs);
++    assert_equals(std::string("<|message_model|>"), tool.generation_prompt);
++    assert_equals(false, tool.grammar.empty());
++    // Automatic tools must constrain the entire turn, not just the JSON trigger.
++    // Otherwise THINK is accepted as an arbitrary tool-name prefix and leaks into content.
++    auto accepts = [&](const std::string & output) {
++        auto grammar = build_grammar(tool.grammar);
++        return match_string_detailed(fake_tokenize({}, tool.generation_prompt + output), grammar.get()).success;
++    };
++    assert_equals(true, accepts("<|content_text|>12:34 JST<|end_message|>"));
++    assert_equals(true, accepts(R"(get_time<|content_invoke_tool_json|>{"name":"get_time","args":{"city":"Tokyo"}}<|end_message|>)"));
++    assert_equals(false, accepts("<|content_thinking|>Let me think.<|end_message|><|message_model|><|content_text|>12:34 JST<|end_message|>"));
++    assert_equals(false, accepts(R"(unknown<|content_invoke_tool_json|>{"name":"unknown","args":{}}<|end_message|>)"));
++    inputs.tools.clear();
++    inputs.add_generation_prompt = false;
++
++    common_chat_msg assistant;
++    assistant.role = "assistant";
++    assistant.content = "def ";
++    inputs.messages.push_back(assistant);
++    inputs.continue_final_message = COMMON_CHAT_CONTINUATION_CONTENT;
++    const auto continuation = common_chat_templates_apply(tmpls.get(), inputs);
++    assert_equals(std::string("<|message_model|><|content_text|>def "), continuation.generation_prompt);
++
++    inputs.messages.back().reasoning_content = "Let me think.";
++    inputs.continue_final_message = COMMON_CHAT_CONTINUATION_REASONING;
++    const auto reasoning_continuation = common_chat_templates_apply(tmpls.get(), inputs);
++    assert_equals(std::string("<|message_model|><|content_thinking|>Let me think."), reasoning_continuation.generation_prompt);
++
++    peg_tester tester("inkling-no-thinking", common_chat_templates_ptr(common_chat_templates_init(nullptr, INKLING2_MIN_TEMPLATE)));
++    tester.test("Hello!<|end_message|>")
++        .enable_thinking(false)
++        .expect_content("Hello!")
++        .run();
++    tester.test(R"(get_time<|content_invoke_tool_json|>{"name":"get_time","args":{"city":"Tokyo"}}<|end_message|>)")
++        .enable_thinking(false)
++        .tools({ get_time_tool })
++        .expect_tool_calls({ { "get_time", R"({"city":"Tokyo"})", "" } })
++        .run();
++}
++
+ // only the text of media_marker parts gets COMMON_CHAT_MARK_MEDIA, another marker typed in user text stays normal input
+ static void test_media_marker_marks() {
+     LOG_DBG("%s\n", __func__);
+@@ -10156,6 +10223,7 @@
+         test_deepseek_v4_tool_result_ordering();
+         test_deepseek_v4_1_message_fields();
+         test_inkling2_media_blocks();
++        test_inkling2_no_thinking();
+         test_media_marker_marks();
+         test_raon_prompt();
+         test_template_generation_prompt();

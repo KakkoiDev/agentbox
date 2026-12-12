@@ -75,6 +75,12 @@ DeepSeek needs your API key in `~/.config/deepseek/api-key` (`chmod 600`). agent
 
 ## What a model gets
 
+Majorana-1 through the local Metal runtime: `agentbox majorana setup`, then
+`agentbox majorana serve`. In another terminal, run
+`agentbox --backend native -m majorana/majorana-1-fast`.
+This requires the patched Inkling adapter and matching DSpark drafter;
+see [Majorana setup and measurements](docs/majorana.md).
+
 | Part | For | Why |
 |---|---|---|
 | command-timeout | every model | pi's bash tool has no timeout; one endless command used a task's whole 15 minutes (agentic-v4) |

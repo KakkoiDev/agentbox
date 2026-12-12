@@ -7,6 +7,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { createTrace, traceMode } from "../lib/trace.mjs";
 import { traceCmd } from "../lib/trace-cli.mjs";
 import { evolutionCmd } from "../lib/evolution-cli.mjs";
+import { majoranaCmd, MAJORANA_HELP } from "../lib/majorana.mjs";
 import { backendFor, projectState, runAppleContainer, ensureContainer } from "../lib/apple-container.mjs";
 import { existsSync, mkdirSync, readFileSync, writeFileSync, realpathSync, openSync } from "node:fs";
 import { homedir } from "node:os";
@@ -112,6 +113,7 @@ Setup and more:
   agentbox install SOURCE   add a pi package to agentbox's own pi config
   agentbox trace [list|summary|compare|path]  inspect private local execution traces
   agentbox evolve help      controlled evolutionary research campaigns
+  agentbox majorana help    set up and serve local Majorana with DSpark
   agentbox report           turn this folder's last session into an issue on agentbench (you edit it first)
   agentbox spent | proxy    DeepSeek's cost so far | serve its proxy on 127.0.0.1:${DEEPSEEK_PORT} (started for you)
   agentbox help [COMMAND]   this help, or more on one command: agentbox help use
@@ -129,6 +131,7 @@ network only to the model's port. Config (optional): ${CONFIG}
 
 // More on one command: agentbox help NAME (2026-12-04: "add model list and help menu")
 const TOPICS = {
+  majorana: MAJORANA_HELP,
   models: `agentbox models   (also: agentbox list, agentbox ls)
   Every model agentbox can use: Ollama's (what \`ollama list\` shows) and DeepSeek's. Each line gives its context
   window, whether it thinks and whether it reads images; * marks your default. Use a model by any part of its name
@@ -159,7 +162,7 @@ TOPICS.check = CHECK_HELP;
 TOPICS.list = TOPICS.ls = TOPICS.model = TOPICS.models;
 TOPICS.continue = TOPICS.resume = TOPICS.sessions;
 
-const COMMANDS = ["help", "models", "use", "harness", "doctor", "proxy", "spent", "install", "report", "update", "build", "queue", "kits", "new", "check", "trace", "evolve"];
+const COMMANDS = ["help", "models", "use", "harness", "doctor", "proxy", "spent", "install", "report", "update", "build", "queue", "kits", "new", "check", "trace", "evolve", "majorana"];
 const ALIASES = { list: "models", ls: "models", model: "models" };
 
 function editDistance(a, b) {
@@ -516,6 +519,7 @@ async function main(argv) {
     if (near) die(`did you mean "agentbox ${ALIASES[near] ?? near}"? (to send "${cmd}" to the model: agentbox -- ${cmd})`);
   }
   switch (cmd) {
+    case "majorana": return majoranaCmd(rest,{state:STATE});
     case "help": {
       const topic = a.rest[0];
       if (!topic) return console.log(HELP);
