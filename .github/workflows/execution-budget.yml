@@ -15,4 +15,4 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - run: node --test extensions/pi-core/execution-budget/test/budget.test.mjs extensions/pi-core/trace/test/trace.test.mjs test/evolution.test.mjs test/apple-container.test.mjs
+      - run: node --test extensions/pi-core/execution-budget/test/budget.test.mjs extensions/pi-core/trace/test/trace.test.mjs test/evolution.test.mjs test/apple-container.test.mjs test/container-lifecycle.test.mjs test/relay-retention.test.mjs test/github-broker.test.mjs test/github-broker-boundary.test.mjs

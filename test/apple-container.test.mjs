@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {mkdtempSync,mkdirSync,writeFileSync,readFileSync,existsSync,rmSync,symlinkSync} from "node:fs";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
+import {tempDir} from "./temp-dir.mjs";
 import {backendFor,mountPlan,translatePath,containerArgs,isolatedEnv} from "../lib/apple-container.mjs";
 import {validatedChat,startRelay,upstreamPort} from "../lib/container-relay.mjs";
 test("VM is default and no automatic weakening",()=>{
@@ -120,4 +121,36 @@ test("relay: bytes that never arrive, a failed inference or extra bytes still fa
   await assert.rejects(streamResponse({stem:"/x/r",write:()=>{},deadline:Date.now()+5000,lateMs:0,fs:lateFs(body,{hiddenReads:1e9}),wait:async()=>{}}),/never arrived/);
   await assert.rejects(streamResponse({stem:"/x/r",write:()=>{},deadline:Date.now()+5000,fs:lateFs(body,{endOk:false}),wait:async()=>{}}),/incomplete/);
   await assert.rejects(streamResponse({stem:"/x/r",write:()=>{},deadline:Date.now()+5000,fs:lateFs(body,{endBytes:20,hiddenReads:0}),wait:async()=>{}}),/more bytes/);
+});
+
+test("relay answers excess requests instead of silently hanging after its allowance",async t=>{
+  const root=tempDir("ab-relay-limit-"),requests=join(root,"in"),responses=join(root,"out");
+  mkdirSync(requests);mkdirSync(responses);t.after(()=>rmSync(root,{recursive:true,force:true}));
+  let calls=0;
+  const relay=startRelay({requests,responses,model:"test",deadline:Infinity,maxRequests:1,
+    fetcher:async()=>{calls++;return new Response("ok");}});
+  try {
+    for(const id of ["c".repeat(32),"d".repeat(32),"e".repeat(32)]) {
+      writeFileSync(join(requests,id+".json"),JSON.stringify({model:"test",messages:[]}));
+      for(let i=0;i<100&&!existsSync(join(responses,id+".end"));i++)await new Promise(ok=>setTimeout(ok,10));
+      assert.ok(existsSync(join(responses,id+".end")),"request must receive a terminal response");
+      assert.equal(JSON.parse(readFileSync(join(responses,id+".head"))).status,id.startsWith("c")?200:502);
+    }
+    assert.equal(calls,1);
+  } finally {await relay.close();}
+});
+
+test("unlimited session still bounds each inference and sends a finite Switchboard deadline",async t=>{
+  const root=tempDir("ab-relay-timeout-"),requests=join(root,"in"),responses=join(root,"out");
+  mkdirSync(requests);mkdirSync(responses);t.after(()=>rmSync(root,{recursive:true,force:true}));
+  const id="f".repeat(32);let budget;
+  writeFileSync(join(requests,id+".json"),JSON.stringify({model:"test",messages:[]}));
+  const relay=startRelay({requests,responses,model:"test",port:9000,deadline:Infinity,requestTimeoutMs:20,
+    fetcher:async(url,opts)=>{budget=JSON.parse(opts.body)._switchboard_budget;
+      await new Promise((ok,reject)=>opts.signal.addEventListener("abort",()=>reject(Error("aborted")),{once:true}));}});
+  try {
+    for(let i=0;i<100&&!existsSync(join(responses,id+".end"));i++)await new Promise(ok=>setTimeout(ok,10));
+    assert.ok(Number.isFinite(budget.deadline_unix));
+    assert.equal(JSON.parse(readFileSync(join(responses,id+".head"))).status,502);
+  } finally {await relay.close();}
 });

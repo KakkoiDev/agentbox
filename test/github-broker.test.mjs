@@ -14,8 +14,9 @@ const tool = path.basename(process.argv[1]), a = process.argv.slice(2), line = a
 fs.appendFileSync(process.env.FAKE_CALLS, tool + " " + line + "\\n");
 const out = (s, code = 0) => { if (s !== undefined) process.stdout.write(typeof s === "string" ? s + "\\n" : JSON.stringify(s) + "\\n"); process.exit(code); };
 if (tool === "git") {
-  if (line === "rev-parse --show-toplevel") out(process.cwd());
+  if (line === "rev-parse --show-toplevel") out(S.top ?? process.cwd());
   if (line === "remote get-url origin") out(S.origin);
+  if (line === "remote get-url --push --all origin") out((S.pushUrls ?? [S.origin]).join("\\n"));
   if (line === "rev-parse --abbrev-ref HEAD") out(S.branch);
   if (a[0] === "fetch") out();
   if (a[0] === "rev-list") out("1 2");
@@ -23,10 +24,18 @@ if (tool === "git") {
   if (a[0] === "push") out();
 } else {
   if (a[0] === "repo" && a[1] === "view") out({ defaultBranchRef: { name: "main" } });
-  if (a[0] === "pr" && a[1] === "view") S.pr ? out(S.pr) : out(undefined, 1);
+  if (a[0] === "pr" && a[1] === "view") S.pr ? out({statusCheckRollup:(S.checks ?? []).map(c => ({
+    __typename:"CheckRun",status:c.bucket==="pending"?"IN_PROGRESS":"COMPLETED",
+    conclusion:({pass:"SUCCESS",skipping:"SKIPPED",fail:"FAILURE",cancel:"CANCELLED"})[c.bucket] ?? "UNKNOWN"
+  })),...S.pr}) : out(undefined, 1);
   if (a[0] === "pr" && a[1] === "checks") out(S.checks ?? [], (S.checks ?? []).some((c) => c.bucket === "pending") ? 8 : 0);
   if (a[0] === "pr" && a[1] === "create") out("https://github.com/" + a[a.indexOf("--repo") + 1] + "/pull/7");
-  if (a[0] === "pr" && a[1] === "merge") out();
+  if (a[0] === "pr" && a[1] === "merge") {
+    if(S.currentHead && a[a.indexOf("--match-head-commit")+1] !== S.currentHead) {
+      process.stderr.write("pull request head changed");out(undefined,1);
+    }
+    out();
+  }
 }
 process.stderr.write("fake " + tool + ": unexpected " + line + "\\n"); process.exit(2);
 `;
@@ -46,7 +55,7 @@ function setup(state) {
   return { root, work, other, set, broker, calls, files };
 }
 
-const PR = { number: 7, url: "https://github.com/me/app/pull/7", state: "OPEN", title: "x", headRefName: "feature", baseRefName: "main", isCrossRepository: false, headRepositoryOwner: { login: "me" } };
+const PR = { number: 7, url: "https://github.com/me/app/pull/7", state: "OPEN", title: "x", headRefName: "feature", headRefOid:"a".repeat(40), baseRefName: "main", isCrossRepository: false, headRepositoryOwner: { login: "me" } };
 
 test("repoOf: GitHub remotes in their forms; anything else is not one", () => {
   assert.equal(repoOf("git@github.com:me/app.git").full, "me/app");
@@ -132,9 +141,53 @@ test("pr_merge: only when every check passed; never with merge never; never anot
   assert.doesNotMatch(s.calls(), /pr merge/);
   r = await s.broker().handle({ action: "pr_merge", cwd: s.work });
   assert.equal(r.ok, true); assert.equal(r.result.merged, 7); assert.equal(r.result.deleted_branch, "feature");
-  assert.match(s.calls(), /gh pr merge 7 --repo me\/app --squash --delete-branch/);
+  assert.match(s.calls(), /gh pr merge 7 --repo me\/app --squash --delete-branch --match-head-commit a{40}/);
   s.set({ pr: { ...PR, state: "MERGED" }, checks: [] });
   assert.match((await s.broker().handle({ action: "pr_merge", cwd: s.work })).error, /is MERGED/);
+});
+
+test("push: inspect every push URL and refuse redirects outside the approved repository", async () => {
+  const s=setup();
+  for(const pushUrls of [["https://github.com/other/app.git"],["https://github.com/me/different.git"],
+    ["/tmp/not-github.git"],["git@github.com:me/app.git","https://github.com/other/app.git"],[]]) {
+    s.set({pushUrls});
+    const result=await s.broker().handle({action:"push",cwd:s.work});
+    assert.equal(result.ok,false);assert.match(result.error,/push URL/);
+  }
+  assert.doesNotMatch(s.calls(),/git push --/);
+  s.set({pushUrls:["https://github.com/me/app.git"]});
+  assert.equal((await s.broker().handle({action:"push",cwd:s.work})).ok,true);
+  assert.match(s.calls(),/git remote get-url --push --all origin/);
+});
+
+test("a subfolder grant does not grant its parent repository; a granted root works",async()=>{
+  const s=setup();const sub=join(s.work,"sub");mkdirSync(sub);s.set({top:s.work});
+  const result=await s.broker({folders:[sub]}).handle({action:"push",cwd:sub});
+  assert.equal(result.ok,false);assert.match(result.error,/repository root/);
+  assert.doesNotMatch(s.calls(),/git push/);
+  assert.equal((await s.broker().handle({action:"push",cwd:sub})).ok,true);
+});
+
+test("merge pins the PR snapshot head and refuses a concurrent head change",async()=>{
+  const s=setup({pr:PR,checks:[{bucket:"pass"}],currentHead:"b".repeat(40)});
+  const result=await s.broker().handle({action:"pr_merge",cwd:s.work});
+  assert.equal(result.ok,false);assert.match(result.error,/head changed/);
+  assert.match(s.calls(),/--match-head-commit a{40}/);
+  assert.doesNotMatch(s.calls(),/gh pr checks/);
+});
+
+test("merge requires a complete head/check snapshot and rejects unknown or failing outcomes",async()=>{
+  const s=setup();
+  for(const pr of [{...PR,headRefOid:undefined},{...PR,statusCheckRollup:null},
+    {...PR,statusCheckRollup:[{__typename:"Unknown",state:"SUCCESS"}]},
+    {...PR,statusCheckRollup:[{__typename:"CheckRun",status:"COMPLETED",conclusion:"UNKNOWN"}]}]) {
+    s.set({pr,checks:[{bucket:"pass"}]});
+    assert.equal((await s.broker().handle({action:"pr_merge",cwd:s.work})).ok,false);
+  }
+  assert.doesNotMatch(s.calls(),/gh pr merge/);
+  s.set({pr:{...PR,statusCheckRollup:[{__typename:"StatusContext",state:"SUCCESS"},
+    {__typename:"CheckRun",status:"COMPLETED",conclusion:"SKIPPED"}]}});
+  assert.equal((await s.broker().handle({action:"pr_merge",cwd:s.work})).ok,true);
 });
 
 test("the socket: the github part asks, the broker answers; no broker, a clear error", async () => {

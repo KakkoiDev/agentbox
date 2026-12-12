@@ -110,6 +110,8 @@ folder and the granted read-write ones, never the default branch, never forced, 
 passed (and only with `--github-merge checks`; the default is `never`). Every action goes to
 `~/.local/state/agentbox/github.jsonl`. More: [docs/folders-and-github.md](docs/folders-and-github.md).
 
+The repository root must itself be within a read-write grant; granting only a subfolder does not authorize its parent repository. Pushes require exactly one effective `origin` push URL for the approved repository, including Git URL rewrites. Merges use the check results and head SHA from one PR snapshot and require that SHA still to be the head when GitHub merges it.
+
 ## Config
 
 `~/.config/agentbox/config.json` is optional:
@@ -141,6 +143,10 @@ MIT
 For unattended runs, set `PI_EXEC_BUDGET=1`, `AGENTBOX_DEADLINE` (absolute Unix seconds), `PI_EXEC_MAX_TOOLS`, `PI_EXEC_MAX_REASONING_CHARS`, `PI_EXEC_MAX_OUTPUT_TOKENS`, and optionally `PI_EXEC_FINALIZE_SECONDS` (default 15). AgentBox loads the execution-budget extension automatically when enabled. It vetoes tools before execution, blocks repeated identical failures/unchanged reads, shortens bash timeouts, reserves final response time and bounds recognized local OpenAI-compatible Ollama payloads. Unsupervised sessions retain existing benchmark-tuned behavior. Tool counters cover one Pi process; supervisors must pass remaining allowances across processes. Usage fields are counted only when provided. This is not a sandbox or a guarantee of exactly-once external operations.
 
 The optional `PI_EXEC_MAX_TOTAL_OUTPUT_TOKENS` limits cumulative reported output tokens; adapters that do not report usage remain bounded by the deadline and reasoning-character guard. `PI_EXEC_TELEMETRY=1` writes count-only stop/summary records to stderr for supervisors, without tool arguments or output text.
+
+Interactive Apple Container sessions have no automatic session lifetime or cumulative inference allowance: leaving the prompt idle does not close it after 30 minutes. Each inference is still limited to 30 minutes, 32 MiB of response data, and the configured output-token cap. Headless, print (`-p`/`--print`), and `--mode` runs default to a 30-minute session, 120 inference requests, and 256 MiB of cumulative response data. Requests beyond a cumulative allowance receive an error rather than waiting indefinitely. An explicit `AGENTBOX_DEADLINE` (absolute Unix seconds) overrides the session deadline in either mode; expiration is reported and exits with status 124. Resume a saved VM session with `agentbox -c`. If cleanup cannot confirm that the VM was removed, its private staging directory is retained for inspection.
+
+The relay removes prompt files after inference and response files after the guest acknowledges consumption. If acknowledgements are lost, it retains at most eight completed responses, each for at most five minutes; active responses are not evicted. Private execution traces and saved Pi sessions have separate lifetimes and are not removed by relay cleanup.
 
 ## Private execution traces for model research
 
