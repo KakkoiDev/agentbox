@@ -8,6 +8,7 @@ import { createTrace, traceMode } from "../lib/trace.mjs";
 import { traceCmd } from "../lib/trace-cli.mjs";
 import { evolutionCmd } from "../lib/evolution-cli.mjs";
 import { majoranaCmd, MAJORANA_HELP } from "../lib/majorana.mjs";
+import { createDelegator, serveDelegation } from "../lib/delegation.mjs";
 import { backendFor, projectState, runAppleContainer, ensureContainer } from "../lib/apple-container.mjs";
 import { existsSync, mkdirSync, readFileSync, writeFileSync, realpathSync, openSync } from "node:fs";
 import { homedir } from "node:os";
@@ -41,6 +42,7 @@ const USAGE = join(STATE, "deepseek-usage.jsonl");
 const BUDGET = join(STATE, "deepseek-budget.json");
 // the part names in ai-core's harness profiles, as files of this package
 const PARTS = {
+  "delegation": join(PKG, "extensions/delegation/index.ts"),
   "coding-handoff": join(PKG, "extensions/coding-handoff/index.ts"),
   "command-timeout": join(PKG, "extensions/command-timeout/index.ts"),
   "keep-going": join(PKG, "extensions/pi-core/keep-going/index.ts"),
@@ -81,6 +83,8 @@ Options:
   -t, --thinking LEVEL      off, minimal, low, medium, high, xhigh (default: high for a model that thinks;
                             deepseek/flash: off, high or max)
   --backend BACKEND         apple-container (default; starts on demand) or native
+  --delegate                enable bounded disposable child agents (native parent only)
+  --delegate-net            also permit research children with network access
   --sandbox MODE            workspace (default: model only), net (online), or off (native only)
                             online with config "extensions": ["web"]: web_search (a private SearXNG on this Mac, started
                             for the session and stopped after the last one) and web_fetch (public pages as text)
@@ -187,6 +191,8 @@ function parse(argv) {
     else if (x === "-t" || x === "--thinking") a.thinking = argv[++i];
     else if (x === "--backend") a.backend = argv[++i];
     else if (x === "--net") a.net = true;
+    else if (x === "--delegate") a.delegate = true;
+    else if (x === "--delegate-net") { a.delegate = true; a.delegateNet = true; }
     else if (x === "--sandbox") {   // named after what it allows, as Codex's --sandbox (2026-12-04)
       const v = argv[++i];
       if (v === "net") a.net = true;
@@ -321,6 +327,8 @@ async function run(a) {
   if (!which("pi")) die("pi is not installed (the pi coding agent, 1.1 or later)");
   const user = config();
   const backend = backendFor({asked:a.backend,configured:user.backend,noSandbox:a.noSandbox});
+  if (a.delegate && process.env.AGENTBOX_DELEGATION_CHILD === "1") die("child agents cannot delegate further");
+  if (a.delegate && backend !== "native") die("delegation currently requires --backend native");
   const work = realpathSync(process.cwd());
   if (backend === "apple-container" && (a.allowHome || refusal(work,{home:HOME,state:STATE}))) die("VM workspace must be a separate project folder, not home, credentials or AgentBox state");
   if (backend === "apple-container" && (a.github || a.githubOwner)) die("GitHub host broker needs --backend native; no credentials are mounted in a VM");
@@ -350,6 +358,7 @@ async function run(a) {
   const t = chooseThinking({ asked: a.thinking, session: session?.thinking, configured: user.thinking, reasoning: thinks(cfg.providers, model) });
   const thinking = t.level;
   const exts = extensionsFor(model, user.extensions ?? []);
+  if (a.delegate && !exts.some(e=>e.part==="delegation")) exts.push({part:"delegation",path:PARTS.delegation,why:"bounded local child tasks"});
   if (backend === "apple-container" && !exts.some(e => e.part === "stay-inside"))
     exts.push({part:"stay-inside",path:PARTS["stay-inside"],why:"VM workspace containment"});
   if (process.env.PI_EXEC_BUDGET === "1" && !exts.some(e => e.part === "execution-budget"))
@@ -371,6 +380,7 @@ async function run(a) {
   const env = { ...process.env, PI_CODING_AGENT_DIR: PI_HOME, TMPDIR: tmp + "/",
     AGENTBOX_GRAPH_DIR: process.env.AGENTBOX_GRAPH_DIR || join(STATE, "graphs", createHash("sha256").update(work).digest("hex").slice(0, 16)) };
   let broker = null;
+  let delegation = null;
   let trace = null;
   if (recording !== "off") {
     try {
@@ -410,6 +420,18 @@ async function run(a) {
     env.AGENTBOX_GITHUB_SOCKET = broker.socket;
   }
   let argv = cmd;
+  if (a.delegate) {
+    let manager;
+    try {
+      const options=user.delegation??{};
+      manager=createDelegator({pkg:PKG,cfg,models:options.models,
+        maxConcurrent:options.maxConcurrent??2,maxTasks:options.maxTasks??8,maxSeconds:options.maxSeconds??600,
+        allowResearch:!!a.delegateNet,onEvent:event=>trace?.record("delegation_"+event.type,event,undefined,true)});
+      delegation=await serveDelegation(manager,join(tmp,"delegate.sock"));
+      env.AGENTBOX_DELEGATION_SOCKET=delegation.socket;
+      env.AGENTBOX_DELEGATION_MODELS=JSON.stringify(options.models??["ollama/lfm2.5:8b-a1b-card"]);
+    } catch(error) {await manager?.close();await broker?.close();die("delegation unavailable: "+error.message);}
+  }
   if (a.noSandbox) console.error("agentbox: no sandbox: the agent can read and write anything you can");
   else {
     const cache = realpathSync(spawnSync("getconf", ["DARWIN_USER_CACHE_DIR"], { encoding: "utf8" }).stdout.trim() || tmp);
@@ -424,11 +446,11 @@ async function run(a) {
   const child = spawn(argv[0], argv.slice(1), { stdio: "inherit", env });
   child.on("error", async (e) => {
     trace?.record("launcher_error", { code: e.code }, { message: e.message }, true); trace?.close();
-    await broker?.close(); process.exit(1);
+    await Promise.all([broker?.close(),delegation?.close()]); process.exit(1);
   });
   child.on("exit", async (code, signal) => {
     trace?.record("launcher_exit", { code, signal }, undefined, true); trace?.close();
-    await broker?.close(); process.exit(code ?? (signal ? 1 : 0));
+    await Promise.all([broker?.close(),delegation?.close()]); process.exit(code ?? (signal ? 1 : 0));
   });
 }
 

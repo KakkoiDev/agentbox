@@ -86,8 +86,47 @@ throughput campaign or a guaranteed memory ceiling. macOS's charged physical
 footprint excludes much of the mapped model memory: do not quote that smaller
 number as total model RAM. Do not add GPU buffers to RSS on unified memory.
 
-Fuller-context memory and final Agentbox integration results belong in the
-experiment follow-up report. Account for the OS and other applications when
-planning capacity; neither model file size nor a short request's RSS is a hard
-maximum. Parallel slots share model weights, but reserve separate context and
-compete for compute, so two sessions need more memory and each gets slower.
+Two requests with 30,064 prompt tokens each completed in the two-slot server.
+Sampled peak RSS was **10.76 GiB**; prompt processing was largely sequential and
+the slower request took about 850 seconds. A larger context can fit while still
+being unsuitable for interactive latency. This is an observed peak, not a hard
+maximum.
+
+A separate repeated API test kept both models loaded and ran two Majorana and
+two Liquid LFM2.5-8B-A1B requests simultaneously, reserving 32K per request.
+On this 32 GiB Mac, peak summed resident memory was **15.18 GiB**. Over three
+batches, Majorana averaged **9.78 generated tokens/s per request**, Liquid
+**49.36**, and the four-request batch took **12.86 seconds**. All 24 responses
+across the two-model-alone and mixed configurations passed five Fibonacci
+checks each. This is one small prompt, not a four-agent coding-quality campaign.
+Liquid's generation counts include reasoning. With a 192-token limit it spent
+the budget reasoning and failed to return code; the repeated 1,536-token campaign
+completed. Its installed template did not honor `think:false` as a hard ban.
+
+The installed Majorana Agentbox also passed a real read/write/verify file task.
+The temporary-workspace sandbox regression discovered during that check is
+covered by native macOS tests. These results establish model access and a small
+tool workflow, not broad coding reliability.
+
+Account for the OS, agent processes and other applications when planning capacity.
+Neither model file size nor a sampled peak is a guaranteed RAM ceiling. Liquid's
+full-context memory was not measured in the mixed test. Parallel slots share
+model weights, but reserve separate context and compete for compute.
+
+For two Liquid slots without changing an existing Ollama service, start a
+separate server in another terminal:
+
+```sh
+OLLAMA_HOST=127.0.0.1:11436 OLLAMA_NUM_PARALLEL=2 ollama serve
+```
+
+Point a parent session and its delegates to it:
+
+```sh
+OLLAMA_HOST_URL=http://127.0.0.1:11436 agentbox --backend native --delegate -m majorana/majorana-1-fast
+```
+
+That server uses existing local model files. A model's configured context still
+applies: the tested API requests explicitly used 32K, while the installed
+`lfm2.5:8b-a1b-card` tag advertises 64K. Do not infer that every native-agent
+configuration has the same memory use as the 32K API test.

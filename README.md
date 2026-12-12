@@ -81,6 +81,10 @@ Majorana-1 through the local Metal runtime: `agentbox majorana setup`, then
 This requires the patched Inkling adapter and matching DSpark drafter;
 see [Majorana setup and measurements](docs/majorana.md).
 
+Add `--delegate` to a native session to let the model start a bounded disposable
+local child Agentbox, receive its output files, and stop it afterward. See
+[child agent lifecycle and limits](docs/delegation.md).
+
 | Part | For | Why |
 |---|---|---|
 | command-timeout | every model | pi's bash tool has no timeout; one endless command used a task's whole 15 minutes (agentic-v4) |
