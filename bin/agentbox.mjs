@@ -39,6 +39,7 @@ const USAGE = join(STATE, "deepseek-usage.jsonl");
 const BUDGET = join(STATE, "deepseek-budget.json");
 // the part names in ai-core's harness profiles, as files of this package
 const PARTS = {
+  "coding-handoff": join(PKG, "extensions/coding-handoff/index.ts"),
   "command-timeout": join(PKG, "extensions/command-timeout/index.ts"),
   "keep-going": join(PKG, "extensions/pi-core/keep-going/index.ts"),
   "stay-inside": join(PKG, "extensions/pi-core/stay-inside/index.ts"),
@@ -299,6 +300,8 @@ function extensionsFor(model, extra = []) {
   if (missing.length) die(`ai-core asks for parts this agentbox does not have: ${missing.map((p) => p.part).join(", ")} (update agentbox)`);
   const always = process.env.AGENTBOX_KITS === "0" || extra.includes("kits") ? [] :
     [{ part: "kits", path: PARTS.kits, why: "reuse first (kits, then libraries online) and the project's rules: new, house stack or legacy" }];
+  if (process.env.AGENTBOX_CODING_HANDOFF !== "0" && !extra.includes("coding-handoff"))
+    always.push({part:"coding-handoff",path:PARTS["coding-handoff"],why:"coding handoff: acceptance rules, lifecycle checks, distinguishing fixtures and honest verification"});
   // 2026-12-08: stay-inside (searches outside the project refused) for unattended runs that ask for it (agentbench sets
   // AGENTBOX_STAY_INSIDE=1): Flint 1.1 spent most of some tasks searching / for hidden tests despite a rule against it
   if (process.env.AGENTBOX_STAY_INSIDE === "1" && !extra.includes("stay-inside"))

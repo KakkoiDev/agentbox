@@ -78,6 +78,7 @@ DeepSeek needs your API key in `~/.config/deepseek/api-key` (`chmod 600`). agent
 | Part | For | Why |
 |---|---|---|
 | command-timeout | every model | pi's bash tool has no timeout; one endless command used a task's whole 15 minutes (agentic-v4) |
+| coding-handoff | every model | Default guidance requested after a code review: acceptance rules, cache/recovery paths, stable artifact identity, evidence quality, distinguishing fixtures, lifecycle tests and accurate verification reports. Behavioral wiring is tested; a coding-quality gain has not been benchmarked. |
 | keep-going | every model; two rules for Inkling | A turn cut by the output limit no longer ends the task: the model is told to act on what it has, with the end of its cut-off thinking so it picks up there instead of starting over (Inkling 3-bit lost two hard tasks to ~28k-token thinking turns that never acted, then re-read the files and thought it all again). Inkling also gets a thinking budget and "ship, then improve": 3/3 on the tasks overthinking lost, from 2/3 (overthink bench) |
 | local-model-guard | Gemma models | Gemma 4 26B went from 0–1/5 with a long hang every run to 3/5 with none (agentic-v1) |
 
@@ -85,6 +86,8 @@ DeepSeek needs your API key in `~/.config/deepseek/api-key` (`chmod 600`). agent
 part of coding-boost, for any kind of task: a change with no passing test run after it wakes the agent to test it) and
 `async-rewake` (background jobs) are included but off: no bench has shown a gain from them yet (`verify` is being
 measured per kind of task). Turn them on in the config.
+
+`coding-handoff` is independent of those optional parts and appends a short coding guide to the model's system prompt in normal sessions, build/queue steps, and the direct build runner. It preserves project instructions and phase restrictions. Set `AGENTBOX_CODING_HANDOFF=0` to omit the default guide for comparisons, or select `coding-handoff` explicitly in `extensions`. See [docs/coding-handoff.md](docs/coding-handoff.md).
 
 ## The sandbox
 
