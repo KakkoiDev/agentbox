@@ -15,7 +15,8 @@ test("handoff reaches the model while preserving existing prompt and phase restr
   assert.ok(result.systemPrompt.startsWith(base+"\n\n"));
   for(const rule of ["acceptance rules","cache hits","historical receipt","identity separate from evidence",
     "empty filtered evidence","next update after prior success","available to the checking repository",
-    "standard test runner","executed test count","local versus live verification"]) {
+    "standard test runner","executed test count","local versus live verification",
+    "reject known-bad outputs","complete response and protocol","result ingestion"]) {
     assert.ok(result.systemPrompt.includes(rule),rule);
   }
   assert.match(result.systemPrompt,/current phase's file\/tool restrictions/);

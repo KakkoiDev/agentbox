@@ -21,9 +21,12 @@ The guide covers seven habits drawn from the review:
    every field contributing to commit identity, not just timestamps.
 4. Distinguish evidence format, matching identity, success, required coverage,
    and trust. Determine required checks independently of supplied evidence.
+   Make graders reject known-bad output; inspect the complete response and
+   protocol rather than matching only a success substring or printed verdict.
 5. Test the second update after prior success as well as a fresh workflow. Use
    fixtures that separate correct behavior from plausible wrong implementations,
    and ensure fixture objects exist where the check actually runs.
+   For tools, check the call, result ingestion, and final answer together.
 6. Use the normal test runner, preserve framework lifecycle methods, and show
    regressions fail for the intended reason before repair. Read exit status,
    executed counts, and output rather than inferring that tests passed.
