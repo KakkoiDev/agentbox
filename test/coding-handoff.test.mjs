@@ -4,7 +4,7 @@ import {execFileSync} from "node:child_process";
 import {writeFileSync,readFileSync} from "node:fs";
 import {fileURLToPath} from "node:url";
 import {join} from "node:path";
-import {CODING_HANDOFF,installCodingHandoff} from "../extensions/coding-handoff/handoff.mjs";
+import {CODING_HANDOFF,installCodingHandoff,defaultCodingHandoff} from "../extensions/coding-handoff/handoff.mjs";
 import {tempDir} from "./temp-dir.mjs";
 
 test("handoff reaches the model while preserving existing prompt and phase restrictions",()=>{
@@ -23,7 +23,22 @@ test("handoff reaches the model while preserving existing prompt and phase restr
   assert.equal(hook({}),undefined);
 });
 
-test("CLI selects the handoff for a default local model even without coding-boost",()=>{
+test("default handoff selection is enabled, optional and deduplicated",()=>{
+  const selected=defaultCodingHandoff("/fixture",[],{});
+  assert.deepEqual(selected.map(e=>e.part),["coding-handoff"]);
+  assert.equal(selected[0].path,join("/fixture","extensions/coding-handoff/index.ts"));
+  assert.deepEqual(defaultCodingHandoff("/fixture",[],{AGENTBOX_CODING_HANDOFF:"0"}),[]);
+  assert.deepEqual(defaultCodingHandoff("/fixture",["coding-handoff"],{}),[]);
+});
+
+let runtimeAvailable=true;
+try { import.meta.resolve("@kakkoidev/ai-core/harness"); }
+catch(error) {
+  if(error.code!=="ERR_MODULE_NOT_FOUND") throw error;
+  runtimeAvailable=false;
+}
+test("CLI selects the handoff for a default local model even without coding-boost",
+  {skip:runtimeAvailable ? false : "installed CLI integration requires private ai-core runtime"},()=>{
   const root=tempDir("ab-handoff-"),config=join(root,"config.json");
   writeFileSync(config,"{}");
   const cli=fileURLToPath(new URL("../bin/agentbox.mjs",import.meta.url));

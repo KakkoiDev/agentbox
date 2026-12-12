@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // agentbox: open the pi coding agent in the current folder, inside a macOS sandbox, set up for the model you give it.
 // What each model gets comes from bench results (ai-core's harness profiles, measured with agentbench).
+import { defaultCodingHandoff } from "../extensions/coding-handoff/handoff.mjs";
 import { spawn, spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { createTrace, traceMode } from "../lib/trace.mjs";
@@ -300,8 +301,7 @@ function extensionsFor(model, extra = []) {
   if (missing.length) die(`ai-core asks for parts this agentbox does not have: ${missing.map((p) => p.part).join(", ")} (update agentbox)`);
   const always = process.env.AGENTBOX_KITS === "0" || extra.includes("kits") ? [] :
     [{ part: "kits", path: PARTS.kits, why: "reuse first (kits, then libraries online) and the project's rules: new, house stack or legacy" }];
-  if (process.env.AGENTBOX_CODING_HANDOFF !== "0" && !extra.includes("coding-handoff"))
-    always.push({part:"coding-handoff",path:PARTS["coding-handoff"],why:"coding handoff: acceptance rules, lifecycle checks, distinguishing fixtures and honest verification"});
+  always.push(...defaultCodingHandoff(PKG, extra));
   // 2026-12-08: stay-inside (searches outside the project refused) for unattended runs that ask for it (agentbench sets
   // AGENTBOX_STAY_INSIDE=1): Flint 1.1 spent most of some tasks searching / for hidden tests despite a rule against it
   if (process.env.AGENTBOX_STAY_INSIDE === "1" && !extra.includes("stay-inside"))

@@ -33,7 +33,9 @@ The guide covers seven habits drawn from the review:
 The source text is `extensions/coding-handoff/handoff.mjs`. This is advisory
 guidance, not an enforcement layer or an independent reviewer. Tests establish
 that the prompt is delivered and preserved; they do not establish improved
-model accuracy. No new wake-up loop or mandatory approval gate is introduced.
+model accuracy. The dependency-free CI job checks selection, the hook, and direct
+build delivery. The real CLI integration test additionally runs when the private
+`ai-core` runtime is installed; CI reports an explicit skip otherwise. No new wake-up loop or mandatory approval gate is introduced.
 
 For A/B comparisons, set `AGENTBOX_CODING_HANDOFF=0` on the host before starting
 Agentbox. An explicit `extensions: ["coding-handoff"]` selection still loads it

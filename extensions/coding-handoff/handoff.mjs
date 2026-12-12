@@ -1,3 +1,5 @@
+import {join} from "node:path";
+
 // Short guidance at the actual model handoff, independent of optional coding-boost.
 export const CODING_HANDOFF = `## Coding handoff
 
@@ -16,4 +18,10 @@ export function installCodingHandoff(pi) {
     if (typeof event?.systemPrompt !== "string" || event.systemPrompt.includes(CODING_HANDOFF)) return;
     return {systemPrompt: event.systemPrompt + "\n\n" + CODING_HANDOFF};
   });
+}
+
+export function defaultCodingHandoff(pkg, extra = [], env = process.env) {
+  if (env.AGENTBOX_CODING_HANDOFF === "0" || extra.includes("coding-handoff")) return [];
+  return [{part:"coding-handoff",path:join(pkg,"extensions/coding-handoff/index.ts"),
+    why:"coding handoff: acceptance rules, lifecycle checks, distinguishing fixtures and honest verification"}];
 }
