@@ -8,6 +8,9 @@ import { createTrace, traceMode } from "../lib/trace.mjs";
 import { traceCmd } from "../lib/trace-cli.mjs";
 import { evolutionCmd } from "../lib/evolution-cli.mjs";
 import { majoranaCmd, MAJORANA_HELP } from "../lib/majorana.mjs";
+import { ensureMajorana } from "../lib/majorana-service.mjs";
+import { openTmuxTaskView } from "../lib/delegation-tmux.mjs";
+import { delegationPreferences } from "../lib/delegation-policy.mjs";
 import { createDelegator, serveDelegation } from "../lib/delegation.mjs";
 import { backendFor, projectState, runAppleContainer, ensureContainer } from "../lib/apple-container.mjs";
 import { existsSync, mkdirSync, readFileSync, writeFileSync, realpathSync, openSync } from "node:fs";
@@ -85,6 +88,7 @@ Options:
   --backend BACKEND         apple-container (default; starts on demand) or native
   --delegate                enable bounded disposable child agents (native parent only)
   --delegate-net            also permit research children with network access
+  --no-delegate             disable saved delegation for this session
   --sandbox MODE            workspace (default: model only), net (online), or off (native only)
                             online with config "extensions": ["web"]: web_search (a private SearXNG on this Mac, started
                             for the session and stopped after the last one) and web_fetch (public pages as text)
@@ -192,6 +196,7 @@ function parse(argv) {
     else if (x === "--backend") a.backend = argv[++i];
     else if (x === "--net") a.net = true;
     else if (x === "--delegate") a.delegate = true;
+    else if (x === "--no-delegate") a.delegate = false;
     else if (x === "--delegate-net") { a.delegate = true; a.delegateNet = true; }
     else if (x === "--sandbox") {   // named after what it allows, as Codex's --sandbox (2026-12-04)
       const v = argv[++i];
@@ -327,6 +332,7 @@ async function run(a) {
   if (!which("pi")) die("pi is not installed (the pi coding agent, 1.1 or later)");
   const user = config();
   const backend = backendFor({asked:a.backend,configured:user.backend,noSandbox:a.noSandbox});
+  Object.assign(a, delegationPreferences(a, user, process.env));
   if (a.delegate && process.env.AGENTBOX_DELEGATION_CHILD === "1") die("child agents cannot delegate further");
   if (a.delegate && backend !== "native") die("delegation currently requires --backend native");
   const work = realpathSync(process.cwd());
@@ -351,6 +357,9 @@ async function run(a) {
   if (bad) die(bad);
   const provider = model.split("/")[0];
   if (backend === "apple-container" && provider !== "ollama") die("VM backend supports local Ollama; choose --backend native explicitly for other providers");
+  if (provider === "majorana" && user.majorana?.autoStart === true) {
+    try { await ensureMajorana(STATE); } catch (e) { die(e.message); }
+  }
   if (provider === "deepseek") {
     await ensureProxy();
     if (deepseekPeak()) console.error("agentbox: DeepSeek peak hours (01-04 and 06-10 UTC, Mon-Fri): prices are doubled now");
@@ -426,9 +435,12 @@ async function run(a) {
       const options=user.delegation??{};
       manager=createDelegator({pkg:PKG,cfg,models:options.models,
         maxConcurrent:options.maxConcurrent??2,maxTasks:options.maxTasks??8,maxSeconds:options.maxSeconds??600,
-        allowResearch:!!a.delegateNet,onEvent:event=>trace?.record("delegation_"+event.type,event,undefined,true)});
+        allowResearch:!!a.delegateNet,
+        openTaskView: options.tmux === true || (options.tmux !== false && !!process.env.TMUX) ? details=>openTmuxTaskView({...details,pkg:PKG,session:options.tmuxSession}) : undefined,
+        onEvent:event=>trace?.record("delegation_"+event.type,event,undefined,true)});
       delegation=await serveDelegation(manager,join(tmp,"delegate.sock"));
       env.AGENTBOX_DELEGATION_SOCKET=delegation.socket;
+      env.AGENTBOX_DELEGATION_RESEARCH=a.delegateNet?"1":"0";
       env.AGENTBOX_DELEGATION_MODELS=JSON.stringify(options.models??["ollama/lfm2.5:8b-a1b-card"]);
     } catch(error) {await manager?.close();await broker?.close();die("delegation unavailable: "+error.message);}
   }

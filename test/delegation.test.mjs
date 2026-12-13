@@ -152,3 +152,16 @@ test("the worker stops when its expected owner is no longer its parent",async()=
   try {await new Promise(resolve=>child.once("exit",resolve));assert.equal(forced,false);}
   finally{clearTimeout(timeout);}
 });
+test("task views close with their child and a failed view cannot prevent file delivery",async()=>{
+  let closed=0,bytes=0;
+  const visible=fixture({openTaskView:()=>({write:chunk=>{bytes+=chunk.length;},close:()=>{closed++;}})});
+  try {
+    const result=await visible.manager.run({task:"history"});
+    assert.equal(result.status,"completed");assert.ok(bytes>0);assert.equal(closed,1);
+  }finally{await visible.manager.close();}
+  const events=[],headless=fixture({openTaskView:()=>{throw new Error("no tmux session");},onEvent:event=>events.push(event)});
+  try {
+    assert.equal((await headless.manager.run({task:"success",inputs:[{path:"input.txt",content:"ok"}]})).status,"completed");
+    assert.ok(events.some(e=>e.type==="view_error"&&e.message==="no tmux session"));
+  }finally{await headless.manager.close();}
+});

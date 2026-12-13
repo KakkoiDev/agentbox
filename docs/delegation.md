@@ -1,6 +1,47 @@
 # Disposable child Agentboxes
 
-Start a native parent with delegation enabled:
+For a persistent single-command setup, merge these fields into
+`~/.config/agentbox/config.json` (preserve your other settings):
+
+```json
+{
+  "backend": "native",
+  "model": "majorana/majorana-1-fast",
+  "majorana": {"autoStart": true},
+  "delegation": {"enabled": true, "allowResearch": true, "tmux": true}
+}
+```
+
+After `agentbox majorana setup`, run **`agentbox`** in your project. It starts
+Majorana when needed and reuses an already running server. The shared model
+server stays running when a session closes so other agents keep working; its
+log is `~/.local/share/agentbox/majorana-server.log`. Startup is serialized
+across sessions. After a hard startup crash, an orphaned lock is reported for
+manual inspection rather than risking duplicate servers.
+
+Ask for a child in ordinary language, or let the parent choose to delegate a
+well-defined independent subtask. Its system instructions explain when to
+use `agent_task`, what context and acceptance criteria to provide, and how to
+verify and integrate returned artifacts. This enables model discretion; it
+does not guarantee every model makes good delegation choices. `--no-delegate`
+disables it for a session. Saved delegation never enables recursive children.
+`allowResearch` permits network access for research children only; the parent's
+network policy is unchanged. Research still needs working web tooling.
+
+When launched inside tmux, each child automatically gets a background window
+with its model and task ID in the name. It streams the child's output and
+closes when the task ends. These are monitoring windows for unattended child
+agents; the child remains supervised by Agentbox, rather than becoming an
+interactive shell. Closing a monitoring window does not cancel the task.
+Timeout, cancellation and parent shutdown still reap the actual child.
+Set `delegation.tmux` to `true` to request windows even outside tmux, and
+optionally set `delegation.tmuxSession` to the desired session name. `false`
+disables windows. A missing tmux session records a view error but does not fail
+the task. Only the newly created windows are closed. Terminal control codes
+are stripped from child output. The monitor also exits when its owner dies or
+its deadline passes; existing user windows are never reused.
+
+Alternatively, enable it for a single session:
 
 ```sh
 agentbox majorana serve

@@ -202,3 +202,5 @@ A clean process shutdown is not proof of correctness. Compare groups only on equ
 ## Default VM sandbox
 
 Apple Container is now the default AgentBox backend on Apple Silicon macOS 26+. It starts on demand, denies network by default and grants only the working directory plus explicitly allowed folders. Use `--allow-read PATH`, `--allow PATH`, `--net` or `--backend native` for intentional exceptions. See [Apple Container setup and limitations](docs/APPLE_CONTAINER.md). Install the signed Apple Container package first; no fallback to native occurs on VM startup errors.
+
+For single-command Majorana startup and automatic or requested child tasks, see [disposable child Agentboxes](docs/delegation.md).
