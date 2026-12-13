@@ -7,6 +7,9 @@ import { createHash, randomUUID } from "node:crypto";
 import { createTrace, traceMode } from "../lib/trace.mjs";
 import { traceCmd } from "../lib/trace-cli.mjs";
 import { evolutionCmd } from "../lib/evolution-cli.mjs";
+import {createWorkflow,planningEnabled} from "../lib/workflow.mjs";
+import {createPublisher,runProcess} from "../lib/workflow-git.mjs";
+import {smallContextSettings} from "../lib/context-safety.mjs";
 import { majoranaCmd, MAJORANA_HELP } from "../lib/majorana.mjs";
 import { ensureMajorana } from "../lib/majorana-service.mjs";
 import { openTmuxTaskView } from "../lib/delegation-tmux.mjs";
@@ -45,6 +48,8 @@ const USAGE = join(STATE, "deepseek-usage.jsonl");
 const BUDGET = join(STATE, "deepseek-budget.json");
 // the part names in ai-core's harness profiles, as files of this package
 const PARTS = {
+  "planning": join(PKG,"extensions/planning/index.ts"),
+  "context-safety": join(PKG,"extensions/context-safety/index.ts"),
   "delegation": join(PKG, "extensions/delegation/index.ts"),
   "coding-handoff": join(PKG, "extensions/coding-handoff/index.ts"),
   "command-timeout": join(PKG, "extensions/command-timeout/index.ts"),
@@ -86,12 +91,14 @@ Options:
   -t, --thinking LEVEL      off, minimal, low, medium, high, xhigh (default: high for a model that thinks;
                             deepseek/flash: off, high or max)
   --backend BACKEND         apple-container (default; starts on demand) or native
+  --plan / --no-plan        enable planning + verification, or quick tasks/benchmarks
+  --auto-git / --no-auto-git publish verified tasks (commit, private repo creation, push)
   --delegate                enable bounded disposable child agents (native parent only)
   --delegate-net            also permit research children with network access
   --no-delegate             disable saved delegation for this session
   --sandbox MODE            workspace (default: model only), net (online), or off (native only)
                             online with config "extensions": ["web"]: web_search (a private SearXNG on this Mac, started
-                            for the session and stopped after the last one) and web_fetch (public pages as text)
+                            when needed and reused across sessions) and web_fetch (public pages as text)
   --allow-home              allow running in your home folder itself
   --allow PATH              also read and write PATH (repeatable); --allow-read PATH: read only (repeatable); also
                             config "paths": [{"path": "...", "access": "rw"|"ro"}] and env AGENTBOX_PATHS (the same JSON)
@@ -195,6 +202,10 @@ function parse(argv) {
     else if (x === "-t" || x === "--thinking") a.thinking = argv[++i];
     else if (x === "--backend") a.backend = argv[++i];
     else if (x === "--net") a.net = true;
+    else if (x === "--plan") a.plan = true;
+    else if (x === "--no-plan") a.plan = false;
+    else if (x === "--auto-git") a.autoGit = true;
+    else if (x === "--no-auto-git") a.autoGit = false;
     else if (x === "--delegate") a.delegate = true;
     else if (x === "--no-delegate") a.delegate = false;
     else if (x === "--delegate-net") { a.delegate = true; a.delegateNet = true; }
@@ -240,7 +251,8 @@ async function writePiConfig(model) {
   // local models can take minutes to read a long prompt before the first byte: pi's 5-minute idle limit ended tasks
   // with "Request timed out." (2026-12-04 bench failure review); 30 minutes, so a dead server still fails
   s.httpIdleTimeoutMs ??= 1800000;
-  writeFileSync(st, JSON.stringify(s, null, 1));
+  const localModels=Object.entries(cfg.providers).flatMap(([provider,p])=>(p.models??[]).map(m=>({...m,provider})));
+  writeFileSync(st, JSON.stringify(smallContextSettings(s,localModels), null, 1));
   return cfg;
 }
 
@@ -335,6 +347,10 @@ async function run(a) {
   Object.assign(a, delegationPreferences(a, user, process.env));
   if (a.delegate && process.env.AGENTBOX_DELEGATION_CHILD === "1") die("child agents cannot delegate further");
   if (a.delegate && backend !== "native") die("delegation currently requires --backend native");
+  const planning = backend === "native" && planningEnabled(a,user);
+  if(a.plan===true&&backend!=="native")die("Planning currently requires the native backend");
+  const autoGit=planning&&(a.autoGit??user.autoGit??false);
+  if(a.autoGit===true&&!planning)die("--auto-git requires planning; use --plan");
   const work = realpathSync(process.cwd());
   if (backend === "apple-container" && (a.allowHome || refusal(work,{home:HOME,state:STATE}))) die("VM workspace must be a separate project folder, not home, credentials or AgentBox state");
   if (backend === "apple-container" && (a.github || a.githubOwner)) die("GitHub host broker needs --backend native; no credentials are mounted in a VM");
@@ -367,6 +383,9 @@ async function run(a) {
   const t = chooseThinking({ asked: a.thinking, session: session?.thinking, configured: user.thinking, reasoning: thinks(cfg.providers, model) });
   const thinking = t.level;
   const exts = extensionsFor(model, user.extensions ?? []);
+  if(planning&&!exts.some(e=>e.part==="planning"))exts.push({part:"planning",path:PARTS.planning,why:"intent, scoped tasks, executable verification and publication"});
+  if(process.env.AGENTBOX_CONTEXT_SAFETY!=="0"&&!exts.some(e=>e.part==="context-safety"))exts.push({part:"context-safety",path:PARTS["context-safety"],why:"recover exhausted output budgets"});
+  if((a.net||user.net||a.noSandbox)&&!exts.some(e=>e.part==="web"))exts.push({part:"web",path:PARTS.web,why:"online matching-solution research"});
   if (a.delegate && !exts.some(e=>e.part==="delegation")) exts.push({part:"delegation",path:PARTS.delegation,why:"bounded local child tasks"});
   if (backend === "apple-container" && !exts.some(e => e.part === "stay-inside"))
     exts.push({part:"stay-inside",path:PARTS["stay-inside"],why:"VM workspace containment"});
@@ -390,6 +409,7 @@ async function run(a) {
     AGENTBOX_GRAPH_DIR: process.env.AGENTBOX_GRAPH_DIR || join(STATE, "graphs", createHash("sha256").update(work).digest("hex").slice(0, 16)) };
   let broker = null;
   let delegation = null;
+  let workflow = null;
   let trace = null;
   if (recording !== "off") {
     try {
@@ -406,13 +426,13 @@ async function run(a) {
       env.AGENTBOX_TRACE = "off";
     }
   } else env.AGENTBOX_TRACE = "off";
-  // web tools online: start agentbox's SearXNG (lib/searxng.mjs), stopped again when the last session ends
+  // Web tools reuse the shared SearXNG service.
   const online = Boolean(a.net || user.net) || a.noSandbox;
   if (exts.some((e) => e.part === "web") && online) {
     env.AGENTBOX_WEB_ONLINE = "1";
-    try { const sx = await ensureSearxng(join(HOME, ".local/share/agentbox-tools/searxng")); env.AGENTBOX_SEARXNG = backend === "apple-container" ? sx.vm : sx.host; }
+    try { const sx = await ensureSearxng(join(HOME, ".local/share/agentbox-tools/searxng"),{preferred:process.env.AGENTBOX_SEARXNG||user.searxng?.url,vmUrl:user.searxng?.vmUrl,backend}); env.AGENTBOX_SEARXNG = backend === "apple-container" ? sx.vm : sx.host; }
     catch (e) { console.error(`agentbox: web search unavailable (${e.message}); web_fetch still works`); }
-    process.on("exit", () => { try { stopSearxngIfIdle(); } catch {} });
+    // Shared search stays available to other native parents and research children.
   }
   if (backend === "apple-container") {
     try {
@@ -455,15 +475,31 @@ async function run(a) {
       port: portOf(cfg, provider) ?? null, net: a.net || user.net }));
     argv = ["sandbox-exec", "-f", prof, ...cmd];
   }
+  if(planning) {
+    try {
+      const profile=join(tmp,"verification.sb");
+      const readable=[PKG,installRoot("pi"),installRoot("node"),join(HOME,".local/share/uv/python"),join(HOME,".gitconfig")].filter(Boolean);
+      writeFileSync(profile,sessionProfile({home:HOME,work,state:STATE,readable,paths,tmp,cache:tmp,port:portOf(cfg,provider),net:online}));
+      const dirty=spawnSync("git",["status","--porcelain"],{cwd:work,encoding:"utf8"});
+      const stateFile=join(HOME,".local/state/agentbox/workflows",createHash("sha256").update(work).digest("hex")+".json");
+      const prior=existsSync(stateFile)?JSON.parse(readFileSync(stateFile,"utf8")):null;
+      const publicationContext=prior?.tasks?.some(t=>t.status!=="done")&&prior.publicationContext?prior.publicationContext:{initialDirty:dirty.status===0?dirty.stdout.split("\n").filter(Boolean):[],initialProject:dirty.status!==0};
+      const publisher=createPublisher({work,enabled:autoGit,initialProject:publicationContext.initialProject,runLocalGit:(args,options)=>runProcess("sandbox-exec",["-f",profile,"git",...args],work,{...options,env:{PATH:process.env.PATH,HOME,LANG:process.env.LANG??"en_US.UTF-8",TMPDIR:tmp+"/"}}),owner:user.github?.owner,initialDirty:publicationContext.initialDirty,onEvent:event=>trace?.record("workflow_git",{},event,true)});
+      const manager=createWorkflow({work,stateFile,publicationContext,online,publish:publisher,
+        runCheck:(argv,signal)=>runProcess("sandbox-exec",["-f",profile,...argv],work,{signal,env:{PATH:process.env.PATH,HOME,LANG:process.env.LANG??"en_US.UTF-8",TMPDIR:tmp+"/",UV_CACHE_DIR:join(tmp,"uv-cache")}}),
+        onEvent:(event,metadata)=>trace?.record("workflow_"+event,{},metadata,true)});
+      workflow=await serveDelegation(manager,join(tmp,"plan.sock"));env.AGENTBOX_PLAN_SOCKET=workflow.socket;
+    }catch(error){await Promise.all([broker?.close(),delegation?.close(),workflow?.close()]);die("planning unavailable: "+error.message);}
+  }
   for (const sig of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(sig, () => {});   // pi handles the terminal's signals
   const child = spawn(argv[0], argv.slice(1), { stdio: "inherit", env });
   child.on("error", async (e) => {
     trace?.record("launcher_error", { code: e.code }, { message: e.message }, true); trace?.close();
-    await Promise.all([broker?.close(),delegation?.close()]); process.exit(1);
+    await Promise.all([broker?.close(),delegation?.close(),workflow?.close()]); process.exit(1);
   });
   child.on("exit", async (code, signal) => {
     trace?.record("launcher_exit", { code, signal }, undefined, true); trace?.close();
-    await Promise.all([broker?.close(),delegation?.close()]); process.exit(code ?? (signal ? 1 : 0));
+    await Promise.all([broker?.close(),delegation?.close(),workflow?.close()]); process.exit(code ?? (signal ? 1 : 0));
   });
 }
 
