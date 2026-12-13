@@ -108,3 +108,29 @@ test('exhausted tasks expose a path-free test writer, reject placeholders and re
  const content='def test_directory_contents(tmp_path):\n    expected = ["example.txt"]\n    assert sorted(expected) == ["example.txt"]\n';
  await writer.execute('t',{content});assert.equal(written.path,'/project/tests/test_tui.py');assert.equal(written.content,content);
 });
+
+test('reload cancels pending RPC and late replies cannot change tools or continue the retired session',async()=>{
+ const hooks={};let resolve,signal,sets=0;
+ installPlanning({on:(n,f)=>hooks[n]=f,registerTool:()=>{},getActiveTools:()=>['bash','plan'],setActiveTools:()=>sets++},{env:{AGENTBOX_PLAN_SOCKET:'fake'},ask:async(_req,s)=>{signal=s;return new Promise(r=>{resolve=r;});}});
+ const pending=hooks.before_agent_start({systemPrompt:''});assert.equal(signal.aborted,false);
+ hooks.session_shutdown({reason:'reload'});assert.equal(signal.aborted,true);
+ resolve({ok:true,result:{needsBrief:true,tasks:[]}});assert.equal(await pending,undefined);assert.equal(sets,0);
+ assert.equal(await hooks.agent_before_settle({outcome:'completed'}),undefined);
+});
+test('SDK invalidation without a shutdown callback is treated as cancellation, not a stale-context crash',async()=>{
+ const hooks={};let resolve,invalid=false;
+ installPlanning({on:(n,f)=>hooks[n]=f,registerTool:()=>{},getActiveTools:()=>{if(invalid)throw Error('This extension ctx is stale after session replacement or reload. retired');return ['plan'];},setActiveTools:()=>{throw Error('must not mutate');}},{env:{AGENTBOX_PLAN_SOCKET:'fake'},ask:()=>new Promise(r=>{resolve=r;})});
+ const pending=hooks.agent_before_settle({outcome:'completed'});invalid=true;resolve({ok:true,result:{tasks:[],active:null}});
+ assert.equal(await pending,undefined);
+});
+test('status-only settle does not mutate tool loadout, and unchanged requests do not reapply it',async()=>{
+ const hooks={};let sets=0;const state={tasks:[{id:'001',files:['app/']}],active:'001'};
+ installPlanning({on:(n,f)=>hooks[n]=f,registerTool:()=>{},getActiveTools:()=>['bash','plan'],setActiveTools:()=>sets++},{env:{AGENTBOX_PLAN_SOCKET:'fake'},ask:async()=>({ok:true,result:state})});
+ await hooks.before_agent_start({systemPrompt:''});assert.equal(sets,1);
+ await hooks.before_agent_start({systemPrompt:''});await hooks.agent_before_settle({outcome:'completed'});assert.equal(sets,1);
+});
+test('failed cd reports the real working directory and a concrete way to avoid the malformed path',async()=>{
+ const hooks={},tools=[],state={tasks:[{id:'001',files:['app/']}],active:'001'};
+ installPlanning({on:(n,f)=>hooks[n]=f,registerTool:t=>tools.push(t)},{cwd:'/project',env:{AGENTBOX_PLAN_SOCKET:'fake'},bash:{name:'bash',description:'shell',execute:async()=>({isError:true,content:[{type:'text',text:'/bin/bash: cd: /project typo: No such file or directory'}]})},ask:async()=>({ok:true,result:state})});
+ const result=await tools.find(t=>t.name==='bash').execute('b',{command:'cd /project typo && echo ok'});assert.equal(result.isError,true);assert.match(result.content.at(-1).text,/Bash already starts in \/project/);
+});
