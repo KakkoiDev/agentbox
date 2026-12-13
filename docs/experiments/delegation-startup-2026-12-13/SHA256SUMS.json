@@ -1,0 +1,13 @@
+{
+  "README.md": "f442dcb87ea4f1083a3221a38c6d4195dac4e164f90484e0d54ee62efade25d2",
+  "child-return-cfec9be9-33a4-4055-adfc-58cfbd1204f5.json": "3763438da63528e6967ac7c56c69d897801a690b59b77d7b2bfddae14dc3e3dc",
+  "final-child-returns.json": "87e14d5b0c22f3974fba407f900e8ec601ab2e334b232f9c4bb65b5a374503ca",
+  "final-fixture.py": "080569a3ff444fc1e73cbd25f86d5d1cb31d2afdf7808a7c56d59b023cfeaa91",
+  "final-graded-result.json": "9bb95833b211f2a84f068cd7c91b1b20ea63076e0e00b3047aac9d7a46e6f3c6",
+  "grade-fixture.py": "35e31ba4a0715c76f7b2c7d42c71f9a8f237f8cc482f2a531d6f57c7f365bc78",
+  "installed-source-sha256.json": "9e61642b9882b2faf770c60dd46d1d25e22a95e67007de9ab49063a48a15e938",
+  "node-stdio-probe.json": "f14b0cfe9debfb3fc21ae561a35cefd304c0b14668b621ab0fdc9c7e93c2ba87",
+  "plain-startup-file-task-failed.json": "6141dc2e84b0b2dabd534d0648d055fc6d07786d37fbe044ec6df2c8f9104ba8",
+  "plain-startup-live-failed.json": "c825820cc39264a46f92c7530dfd1163f893fb5e7bfdcf75089a80cd0a3994f6",
+  "plain-startup-live-retry-failed.json": "ab1cbae047b1d5fd4deeab56ffbbd8c76c34dceafd4da80221a73ee2884ed9d2"
+}

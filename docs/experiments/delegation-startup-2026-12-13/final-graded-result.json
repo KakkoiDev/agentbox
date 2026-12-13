@@ -1,0 +1,28 @@
+{
+  "command": [
+    "/Users/kakkoidev/.local/bin/agentbox",
+    "-p",
+    "Have a Liquid child write result.txt containing exactly READY followed by one newline. Use agent_task exactly once, with required output result.txt and this input file verify.py containing: 'from pathlib import Path\\nassert Path(\"result.txt\").read_bytes() == b\"READY\\\\n\"\\nprint(\"verified actual file bytes\")\\n'. Explain to the child: execute commands with bash, never write a shell command as the output file content; run python3 verify.py and fix the actual file until it passes. Use a 240-second child limit. Once the child returns, inspect the actual returned content. If it is exactly READY and a newline, save that content unchanged as child-result.txt here and verify its bytes using a tool. If incorrect, report the failure and finish without retrying. Do not write the expected answer yourself or invent a child result."
+  ],
+  "exit_code": 0,
+  "wall_s": 356.42002658300044,
+  "artifact": null,
+  "windows_before": [
+    "@1 codex"
+  ],
+  "windows_seen": [
+    "@1 codex",
+    "@5 codex",
+    "@5 zsh",
+    "@6 ab-lfm2-5-8b-a1b-card-e3759c"
+  ],
+  "windows_after": [
+    "@1 codex"
+  ],
+  "private_roots_left": [],
+  "child_window_seen": true,
+  "passed": false,
+  "raw_fixture_passed": false,
+  "child_return_count": 1,
+  "actual_child_artifact_passed": false
+}

@@ -1,0 +1,14 @@
+[
+  {
+    "mode": "pipes",
+    "exit_code": 0,
+    "stdout": "v22.23.2\n",
+    "stderr": ""
+  },
+  {
+    "mode": "outside-grant-files",
+    "exit_code": -6,
+    "stdout": "",
+    "stderr": "----- Native stack trace -----\n\n 1: 0x102355810 node::InitializeOncePerProcessInternal(std::__1::vector<std::__1::basic_string<char, std::__1::char_traits<char>, std::__1::allocator<char>>, std::__1::allocator<std::__1::basic_string<char, std::__1::char_traits<char>, std::__1::allocator<char>>>> const&, node::ProcessInitializationFlags::Flags) [/nix/store/cszc64x273c2nm8ykgszj2rbv39vyf3g-nodejs-slim-22.23.2/bin/node]\n 2: 0x102356828 node::Start(int, char**) [/nix/store/cszc64x273c2nm8ykgszj2rbv39vyf3g-nodejs-slim-22.23.2/bin/node]\n 3: 0x18f989158 start [/usr/lib/dyld]\n"
+  }
+]

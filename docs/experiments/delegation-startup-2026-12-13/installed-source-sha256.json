@@ -1,0 +1,9 @@
+{
+  "bin/agentbox.mjs": "6016dd88ca156988d44fd39972a3c56ec7d0d1c4a9378c5f0c6ef1c18a8a2b0f",
+  "lib/delegation.mjs": "b0dbf3444aeb7ec6567e05cb69c0bf19d2a61b4f0190c903507963b1f377fbb2",
+  "lib/delegation-policy.mjs": "3722caf45c6657a157053bca4c2cbbb7d6176411bf59641055b842827c59e223",
+  "lib/delegation-tmux.mjs": "796896a3bfd346fb7545502a5393dd0177cc279ee3af54e68ebe8ecb1f71de15",
+  "lib/delegation-tmux-monitor.mjs": "1b2aa9963dd91286b721d45f6bf22831620f98ba5da6935a374273c3838635a9",
+  "lib/majorana-service.mjs": "65115e83b50899d7c894b2ff06e924e0ac84d6cc66789e982f5bde4c8ccb1f03",
+  "extensions/delegation/index.ts": "cdc195e73ae0107e86568968e50e2235c67fc59b8e67686bfcd1568cee2bf9bf"
+}

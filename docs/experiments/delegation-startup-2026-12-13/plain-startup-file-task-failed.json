@@ -1,0 +1,24 @@
+{
+  "command": [
+    "/Users/kakkoidev/.local/bin/agentbox",
+    "-p",
+    "Use agent_task to delegate this small file task to Liquid: write result.txt with exactly READY followed by one newline, verify its exact bytes, then finish. Require result.txt as output. After it returns, inspect the actual artifact, save it unchanged as child-result.txt in this project and verify that its bytes are exactly READY followed by one newline. Do not invent child results. Finish with a short status."
+  ],
+  "exit_code": 143,
+  "wall_s": 360.602128874998,
+  "artifact": null,
+  "windows_before": [
+    "@1 codex"
+  ],
+  "windows_seen": [
+    "@1 codex",
+    "@3 ab-lfm2-5-8b-a1b-card-cfec9b",
+    "@4 ab-lfm2-5-8b-a1b-card-a4c1a8"
+  ],
+  "windows_after": [
+    "@1 codex"
+  ],
+  "private_roots_left": [],
+  "child_window_seen": true,
+  "passed": false
+}
