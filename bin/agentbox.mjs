@@ -488,7 +488,7 @@ async function run(a) {
       const prior=existsSync(stateFile)?JSON.parse(readFileSync(stateFile,"utf8")):null;
       const publicationContext=prior?.tasks?.some(t=>t.status!=="done")&&prior.publicationContext?prior.publicationContext:{initialDirty:dirty.status===0?dirty.stdout.split("\n").filter(Boolean):[],initialProject:dirty.status!==0};
       const publisher=createPublisher({work,enabled:autoGit,initialProject:publicationContext.initialProject,runLocalGit:(args,options)=>runProcess("sandbox-exec",["-f",profile,"git",...args],work,{...options,env:{PATH:process.env.PATH,HOME,LANG:process.env.LANG??"en_US.UTF-8",TMPDIR:tmp+"/"}}),owner:user.github?.owner,initialDirty:publicationContext.initialDirty,onEvent:event=>trace?.record("workflow_git",{},event,true)});
-      const manager=createWorkflow({work,stateFile,publicationContext,online,publish:publisher,
+      const manager=createWorkflow({work,stateFile,publicationContext,online,requireBrief:user.planningBrief!==false,publish:publisher,
         runInspect:(command,signal,seconds)=>runProcess("sandbox-exec",["-f",inspectProfile,"/bin/bash","-c",command],work,{signal,timeout:seconds*1000,env:{PATH:process.env.PATH,HOME,LANG:process.env.LANG??"en_US.UTF-8",TMPDIR:tmp+"/",UV_CACHE_DIR:join(tmp,"uv-cache"),UV_NO_SYNC:"1",UV_FROZEN:"1",PYTHONDONTWRITEBYTECODE:"1",GIT_OPTIONAL_LOCKS:"0"}}),
         runCheck:(argv,signal)=>runProcess("sandbox-exec",["-f",profile,...argv],work,{signal,env:{PATH:process.env.PATH,HOME,LANG:process.env.LANG??"en_US.UTF-8",TMPDIR:tmp+"/",UV_CACHE_DIR:join(tmp,"uv-cache")}}),
         onEvent:(event,metadata)=>trace?.record("workflow_"+event,{},metadata,true)});

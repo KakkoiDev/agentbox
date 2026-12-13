@@ -41,3 +41,19 @@ test('ordinary git, diff and Python inspection is routed through the read-only h
  state.tasks=[{id:'001',files:['app/']}];state.active='001';
  assert.equal((await bash.execute('id',{command:'echo active'})).content[0].text,'active execution');
 });
+test('waiting for clarification pauses active edits and shell writes and defeats auto-continuation',async()=>{
+ const state={tasks:[{id:'001',files:['app/']}],active:'001',clarification:{waiting:true,questions:['Read-only or editing?'],reply:null}};
+ const {hooks,tools,calls}=harness(state);
+ assert.equal((await hooks.tool_call({toolName:'write',input:{path:'/project/app/main.py'}})).block,true);
+ const result=await tools.find(t=>t.name==='bash').execute('id',{command:'git status'});
+ assert.equal(result.details.inspection,true);assert.equal(calls.at(-1).action,'inspect');
+ assert.equal((await hooks.agent_before_settle({outcome:'completed',continue:true})).continue,false);
+ hooks.input({source:'extension',text:'Continue'});await hooks.before_agent_start({prompt:'Continue',systemPrompt:''});assert.equal(calls.at(-1).userInput,false);
+ hooks.input({source:'interactive',text:'Read-only'});await hooks.before_agent_start({prompt:'Read-only',systemPrompt:''});assert.equal(calls.at(-1).userInput,true);
+});
+test('initial briefing narrows the tool loadout, then restores implementation tools including plan',async()=>{
+ const hooks={},state={tasks:[],active:null,needsBrief:true};let active=['bash','read','write'];
+ installPlanning({on:(n,f)=>hooks[n]=f,registerTool:()=>{},getActiveTools:()=>active,setActiveTools:n=>{active=n;}},{env:{AGENTBOX_PLAN_SOCKET:'fake'},ask:async()=>({ok:true,result:state})});
+ await hooks.before_agent_start({prompt:'Build a browser',systemPrompt:''});assert.deepEqual(active,['plan']);
+ state.needsBrief=false;await hooks.before_agent_start({prompt:'Requirements are explicit',systemPrompt:''});assert.deepEqual(active,['bash','read','write','plan']);
+});

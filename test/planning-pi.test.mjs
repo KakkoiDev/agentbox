@@ -12,10 +12,10 @@ test('real Pi runs pre-plan inspection through RPC then proposes, implements and
  const commands=["printf forbidden > blocked.txt",'git status --short; git log --oneline -3; git branch --show-current','diff -r . . | head -20; git status --short 2>/dev/null | head','git status --short 2>&1 | head; git branch --show-current 2>&1',`python3 -c "import pathlib; print('ok')" 2>&1 | tail -2`,`python3 -c "import pathlib; print('ok')" 2>&1 | tail -2`,`git diff; python3 -c "import pathlib; print('ok')"`];
  assert.equal(spawnSync('git',['init','-b','main'],{cwd:work}).status,0);
  const checks=[{argv:[process.execPath,'-e',"if(require('fs').readFileSync('answer.txt','utf8')!=='READY\\n')process.exit(1)"]}];
- const steps=[...commands.map(command=>({name:'bash',arguments:{command}})),{name:'plan',arguments:{action:'propose',intent:'Produce READY',tasks:[{title:'Write answer',kind:'docs',files:['answer.txt'],done_when:'Exact READY and newline',checks}]}},{name:'bash',arguments:{command:"printf 'READY\\n' > answer.txt"}},{name:'plan',arguments:{action:'verify'}}];
+ let steps=[...commands.map(command=>({name:'bash',arguments:{command}})),{name:'plan',arguments:{action:'propose',intent:'Produce READY',tasks:[{title:'Write answer',kind:'docs',files:['answer.txt'],done_when:'Exact READY and newline',checks}]}},{name:'bash',arguments:{command:"printf 'READY\\n' > answer.txt"}},{name:'plan',arguments:{action:'verify'}}];
  const inspections=[];let count=0,broker,server;
  try {
-  const manager=createWorkflow({work,stateFile:join(root,'host.json'),runInspect:(command,signal,seconds)=>runProcess('sandbox-exec',['-f',profile,'/bin/bash','-c',command],work,{signal,timeout:seconds*1000,env:{...process.env,GIT_OPTIONAL_LOCKS:'0',PYTHONDONTWRITEBYTECODE:'1'}}),runCheck:(argv,signal)=>runProcess(argv[0],argv.slice(1),work,{signal}),onEvent:(event,result)=>{if(event==='inspection')inspections.push(result);}});
+  const manager=createWorkflow({work,requireBrief:true,stateFile:join(root,'host.json'),runInspect:(command,signal,seconds)=>runProcess('sandbox-exec',['-f',profile,'/bin/bash','-c',command],work,{signal,timeout:seconds*1000,env:{...process.env,GIT_OPTIONAL_LOCKS:'0',PYTHONDONTWRITEBYTECODE:'1'}}),runCheck:(argv,signal)=>runProcess(argv[0],argv.slice(1),work,{signal}),onEvent:(event,result)=>{if(event==='inspection')inspections.push(result);}});
   broker=await serveDelegation(manager,join(tmp,'plan.sock'));
   server=createServer(async(req,res)=>{
    for await(const chunk of req){} // Consume the request; responses are deterministic tool calls.
@@ -27,8 +27,13 @@ test('real Pi runs pre-plan inspection through RPC then proposes, implements and
   const port=server.address().port;
   writeFileSync(join(state,'models.json'),JSON.stringify({providers:{fixture:{baseUrl:`http://127.0.0.1:${port}/v1`,api:'openai-completions',apiKey:'fixture',models:[{id:'fixture',name:'Fixture',reasoning:false,input:['text'],contextWindow:32768,maxTokens:2048,cost:{input:0,output:0,cacheRead:0,cacheWrite:0}}]}}}));
   const parent=join(root,'parent.sb');writeFileSync(parent,sessionProfile({home:process.env.HOME,work,state,tmp,readable:[pkg],port}));
-  const result=await runProcess('sandbox-exec',['-f',parent,'pi','--model','fixture/fixture','-e',join(pkg,'extensions/planning/index.ts'),'-p','Implement the requested answer file using a plan.'],work,{timeout:20000,env:{...process.env,PI_CODING_AGENT_DIR:state,AGENTBOX_PLAN_SOCKET:broker.socket}});
+  const implementationSteps=steps;steps=[{name:'plan',arguments:{action:'brief',intent:'Read files in a terminal browser',user_flow:'Navigate and preview files',success:'Workflow matches the user choice',questions:['Should browsing be read-only, and should opening a file preview text in place?']}}];
+  const first=await runProcess('sandbox-exec',['-f',parent,'pi','--model','fixture/fixture','-e',join(pkg,'extensions/planning/index.ts'),'-p','Build a file browser.'],work,{timeout:20000,env:{...process.env,PI_CODING_AGENT_DIR:state,AGENTBOX_PLAN_SOCKET:broker.socket}});
+  assert.equal(first.code,0,first.out+'\n'+first.err);assert.equal(count,2,'clarification must settle without an automatic roadmap turn');assert.equal(manager.status().clarification.waiting,true);
+  steps=[{name:'plan',arguments:{action:'brief',intent:'Read-only browser with preview',user_flow:'Navigate directories and preview text in place',success:'Read-only navigation and exact answer artifact for this fixture',assumptions:[],questions:[]}},...implementationSteps];count=0;
+  const result=await runProcess('sandbox-exec',['-f',parent,'pi','--model','fixture/fixture','-e',join(pkg,'extensions/planning/index.ts'),'-p','Read-only with in-place previews. For this fixture implement the requested answer file using a plan.'],work,{timeout:20000,env:{...process.env,PI_CODING_AGENT_DIR:state,AGENTBOX_PLAN_SOCKET:broker.socket}});
   assert.equal(result.code,0,result.out+'\n'+result.err);
+  assert.equal(manager.status().clarification.waiting,false,'real new user input must release the question pause');
   assert.equal(inspections.length,commands.length,result.out+'\n'+result.err);
   assert.notEqual(inspections[0].code,0);assert.equal(existsSync(join(work,'blocked.txt')),false);
   assert.ok(inspections.slice(1).every(r=>r.code===0),JSON.stringify(inspections));

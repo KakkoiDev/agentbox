@@ -48,3 +48,39 @@ test("planning flags isolate benchmarks and children; unsafe paths and planning 
  mkdirSync(join(work,".agentbox"));symlinkSync(tempDir("ab-plan-outside-"),join(work,".agentbox/plan"));
  await assert.rejects(manager.run({action:"propose",intent:"x",tasks:[task]}),/Unsafe planning directory/);
 });
+test('clarification persists questions, blocks implementation progress and only accepts a genuine new user reply',async()=>{
+ const {manager,work,stateFile}=fixture();
+ await manager.run({action:'request',text:'Make a file browser',userInput:true});
+ await manager.run({action:'clarify',questions:['Read-only browsing, or also rename/delete?','What should opening a file do?']});
+ assert.equal(manager.status().clarification.waiting,true);
+ assert.match(readFileSync(join(work,'.agentbox/plan/BRIEF.md'),'utf8'),/Read-only browsing/);
+ await assert.rejects(manager.run({action:'propose',intent:'Browser',tasks:[task]}),/Waiting for the user/);
+ await assert.rejects(manager.run({action:'verify'}),/Waiting for the user/);
+ await assert.rejects(manager.run({action:'clarify',questions:['Different question']}),/Already waiting/);
+ const resumed=createWorkflow({work,stateFile,runCheck:async()=>({code:0,out:'Ran 1 test',err:''})});
+ await resumed.run({action:'request',text:'Continue using sensible defaults',userInput:false});
+ assert.equal(resumed.status().clarification.waiting,true,'extension notes cannot answer questions');
+ await resumed.run({action:'request',text:'Read-only, preview text in place.',userInput:true});
+ assert.equal(resumed.status().clarification.waiting,false);
+ assert.equal(resumed.status().clarification.reply,'Read-only, preview text in place.');
+ assert.match(readFileSync(join(work,'.agentbox/plan/BRIEF.md'),'utf8'),/Read-only, preview text in place/);
+ await resumed.run({action:'propose',intent:'Read-only browser with text preview',tasks:[task]});
+ await resumed.run({action:'clarify',questions:['Should hidden files be visible?']});
+ await assert.rejects(resumed.run({action:'verify'}),/Waiting for the user/);
+});
+test('first roadmap requires a brief; clear requirements can proceed without unnecessary questions',async()=>{
+ const {manager}=fixture({requireBrief:true});assert.equal(manager.status().needsBrief,true);
+ await assert.rejects(manager.run({action:'propose',intent:'Return 42',tasks:[task]}),/plan brief/);
+ await manager.run({action:'brief',intent:'Return exactly 42',user_flow:'Caller imports answer',success:'Export equals 42, tested',assumptions:[],questions:[]});
+ assert.equal(manager.status().needsBrief,false);assert.equal(manager.status().clarification,null);
+ await manager.run({action:'propose',intent:'Return 42',tasks:[task]});
+});
+test('an answered briefing question still requires reviewing the actual reply before unlocking implementation',async()=>{
+ const {manager}=fixture({requireBrief:true});
+ await manager.run({action:'brief',intent:'File browser',user_flow:'Navigate and open files',success:'User can browse files',questions:['Read-only or editing?']});
+ assert.equal(manager.status().needsBrief,true);assert.equal(manager.status().clarification.waiting,true);
+ await manager.run({action:'request',text:'Read-only previews.',userInput:true});
+ assert.equal(manager.status().needsBrief,true,'receiving a reply does not establish a complete scope');
+ await manager.run({action:'brief',intent:'Read-only browser',user_flow:'Navigate and preview in place',success:'Read-only preview works',questions:[]});
+ assert.equal(manager.status().needsBrief,false);
+});
