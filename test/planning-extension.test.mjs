@@ -1,9 +1,9 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {installPlanning} from '../extensions/planning/planning.mjs';
-function harness(state){const hooks={},tools=[];installPlanning({on:(n,f)=>hooks[n]=f,registerTool:t=>tools.push(t)},{env:{AGENTBOX_PLAN_SOCKET:'fake'},cwd:'/project',ask:async()=>({ok:true,result:state})});return {hooks,tools};}
+function harness(state){const hooks={},tools=[],calls=[];installPlanning({on:(n,f)=>hooks[n]=f,registerTool:t=>tools.push(t)},{env:{AGENTBOX_PLAN_SOCKET:'fake'},cwd:'/project',bash:{name:'bash',description:'shell',parameters:{type:'object'},execute:async()=>({content:[{type:'text',text:'active execution'}]})},ask:async req=>{calls.push(req);return {ok:true,result:req.action==='inspect'?{code:0,out:'inspection output',err:''}:state};}});return {hooks,tools,calls};}
 test('planning blocks implementation before a roadmap and requests a plan before settling',async()=>{
- const {hooks,tools}=harness({tasks:[],active:null});assert.equal(tools[0].name,'plan');
+ const {hooks,tools}=harness({tasks:[],active:null});assert.ok(tools.some(t=>t.name==='plan'));
  const start=await hooks.before_agent_start({prompt:'build a browser',systemPrompt:'base'});assert.match(start.systemPrompt,/ROADMAP.md/);
  assert.equal((await hooks.tool_call({toolName:'write',input:{path:'app.py'}})).block,true);
  assert.equal(await hooks.tool_call({toolName:'bash',input:{command:'rg --files'}}),undefined);
@@ -29,4 +29,15 @@ test('varied blocked commands also have a finite budget',async()=>{
  const {hooks}=harness({tasks:[],active:null});let aborted=0;
  for(let i=0;i<6;i++)assert.equal((await hooks.tool_call({toolName:'write',input:{path:`file${i}`}}, {abort:()=>aborted++})).block,true);
  assert.equal(aborted,1);
+});
+
+test('ordinary git, diff and Python inspection is routed through the read-only host service before planning',async()=>{
+ const state={tasks:[],active:null};const {hooks,tools,calls}=harness(state);const bash=tools.find(t=>t.name==='bash');
+ for(const command of ['git status --short; git log --oneline -3; git branch --show-current','diff -r nav app | head -20',`uv run --offline python -c "from textual.widgets import DirectoryTree; print('ok')" 2>&1 | tail -2`]) {
+  assert.equal(await hooks.tool_call({toolName:'bash',input:{command}}),undefined);
+  const result=await bash.execute('id',{command,timeout:20});assert.equal(result.isError,undefined);assert.match(result.content[0].text,/inspection output/);
+ }
+ assert.equal(calls.filter(r=>r.action==='inspect').length,3);
+ state.tasks=[{id:'001',files:['app/']}];state.active='001';
+ assert.equal((await bash.execute('id',{command:'echo active'})).content[0].text,'active execution');
 });

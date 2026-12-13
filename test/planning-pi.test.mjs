@@ -1,0 +1,38 @@
+import {test} from 'node:test';import assert from 'node:assert/strict';
+import {createServer} from 'node:http';import {mkdirSync,writeFileSync,readFileSync,existsSync} from 'node:fs';
+import {join,dirname} from 'node:path';import {fileURLToPath} from 'node:url';import {spawnSync} from 'node:child_process';
+import {tempDir} from './temp-dir.mjs';import {createWorkflow} from '../lib/workflow.mjs';
+import {serveDelegation} from '../lib/delegation.mjs';import {runProcess} from '../lib/workflow-git.mjs';
+
+const pkg=dirname(dirname(fileURLToPath(import.meta.url)));
+test('real Pi runs pre-plan inspection through RPC then proposes, implements and verifies',{skip:process.platform!=='darwin'||spawnSync('which',['pi']).status!==0,timeout:30000},async()=>{
+ const {inspectionProfile}=await import('../lib/workflow-inspection.mjs');const {sessionProfile}=await import('../lib/sandbox.mjs');
+ const root=tempDir('ab-pi-inspect-'),work=join(root,'project'),state=join(root,'pi'),tmp=join(root,'tmp');for(const p of [work,state,tmp])mkdirSync(p);
+ const profile=join(root,'inspect.sb');writeFileSync(profile,inspectionProfile({home:process.env.HOME,work,tmp}));
+ const commands=["printf forbidden > blocked.txt",'git status --short; git log --oneline -3; git branch --show-current','diff -r . . | head -20; git status --short 2>/dev/null | head','git status --short 2>&1 | head; git branch --show-current 2>&1',`python3 -c "import pathlib; print('ok')" 2>&1 | tail -2`,`python3 -c "import pathlib; print('ok')" 2>&1 | tail -2`,`git diff; python3 -c "import pathlib; print('ok')"`];
+ assert.equal(spawnSync('git',['init','-b','main'],{cwd:work}).status,0);
+ const checks=[{argv:[process.execPath,'-e',"if(require('fs').readFileSync('answer.txt','utf8')!=='READY\\n')process.exit(1)"]}];
+ const steps=[...commands.map(command=>({name:'bash',arguments:{command}})),{name:'plan',arguments:{action:'propose',intent:'Produce READY',tasks:[{title:'Write answer',kind:'docs',files:['answer.txt'],done_when:'Exact READY and newline',checks}]}},{name:'bash',arguments:{command:"printf 'READY\\n' > answer.txt"}},{name:'plan',arguments:{action:'verify'}}];
+ const inspections=[];let count=0,broker,server;
+ try {
+  const manager=createWorkflow({work,stateFile:join(root,'host.json'),runInspect:(command,signal,seconds)=>runProcess('sandbox-exec',['-f',profile,'/bin/bash','-c',command],work,{signal,timeout:seconds*1000,env:{...process.env,GIT_OPTIONAL_LOCKS:'0',PYTHONDONTWRITEBYTECODE:'1'}}),runCheck:(argv,signal)=>runProcess(argv[0],argv.slice(1),work,{signal}),onEvent:(event,result)=>{if(event==='inspection')inspections.push(result);}});
+  broker=await serveDelegation(manager,join(tmp,'plan.sock'));
+  server=createServer(async(req,res)=>{
+   for await(const chunk of req){} // Consume the request; responses are deterministic tool calls.
+   const step=steps[count++];const delta=step?{role:'assistant',tool_calls:[{index:0,id:`call${count}`,type:'function',function:{name:step.name,arguments:JSON.stringify(step.arguments)}}]}:{role:'assistant',content:'Verified.'};
+   res.writeHead(200,{'content-type':'text/event-stream'});
+   const chunk=(delta,finish_reason)=>JSON.stringify({id:`chat${count}`,object:'chat.completion.chunk',created:1,model:'fixture',choices:[{index:0,delta,finish_reason}]});
+   res.end(`data: ${chunk(delta,null)}\n\ndata: ${chunk({},step?'tool_calls':'stop')}\n\ndata: [DONE]\n\n`);
+  });await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+  const port=server.address().port;
+  writeFileSync(join(state,'models.json'),JSON.stringify({providers:{fixture:{baseUrl:`http://127.0.0.1:${port}/v1`,api:'openai-completions',apiKey:'fixture',models:[{id:'fixture',name:'Fixture',reasoning:false,input:['text'],contextWindow:32768,maxTokens:2048,cost:{input:0,output:0,cacheRead:0,cacheWrite:0}}]}}}));
+  const parent=join(root,'parent.sb');writeFileSync(parent,sessionProfile({home:process.env.HOME,work,state,tmp,readable:[pkg],port}));
+  const result=await runProcess('sandbox-exec',['-f',parent,'pi','--model','fixture/fixture','-e',join(pkg,'extensions/planning/index.ts'),'-p','Implement the requested answer file using a plan.'],work,{timeout:20000,env:{...process.env,PI_CODING_AGENT_DIR:state,AGENTBOX_PLAN_SOCKET:broker.socket}});
+  assert.equal(result.code,0,result.out+'\n'+result.err);
+  assert.equal(inspections.length,commands.length,result.out+'\n'+result.err);
+  assert.notEqual(inspections[0].code,0);assert.equal(existsSync(join(work,'blocked.txt')),false);
+  assert.ok(inspections.slice(1).every(r=>r.code===0),JSON.stringify(inspections));
+  assert.equal(manager.status().active,null,JSON.stringify(manager.status()));assert.equal(manager.status().tasks[0]?.status,'done',result.out+'\n'+result.err);
+  assert.equal(readFileSync(join(work,'answer.txt'),'utf8'),'READY\n');assert.match(readFileSync(join(work,'.agentbox/plan/ROADMAP.md'),'utf8'),/\[x\]/);
+ }finally{await broker?.close();if(server)await new Promise(resolve=>server.close(resolve));}
+});
