@@ -7,7 +7,8 @@ export function installPlanning(pi,{env=process.env,cwd=process.cwd(),bash,ask=(
  const stop=(ctx,reason)=>{halted=true;ctx?.ui?.notify?.(reason,"warning");ctx?.abort?.();return {block:true,reason};};
  const deny=(ctx,reason)=>++denials>=6?stop(ctx,"Planning stopped after six blocked calls without progress. Work is incomplete. "+reason):{block:true,reason};
  const loadout=()=>{if(!pi.getActiveTools||!pi.setActiveTools)return;
-  if(state.needsRoadmap||state.needsBrief){implementationTools??=[...new Set([...pi.getActiveTools(),"plan"])];pi.setActiveTools(["plan"]);}
+  if(state.needsReview){implementationTools??=[...new Set([...pi.getActiveTools(),"plan"])];pi.setActiveTools(implementationTools.filter(name=>name==="plan"||state.online&&["web_search","web_fetch"].includes(name)));}
+  else if(state.needsRoadmap||state.needsBrief){implementationTools??=[...new Set([...pi.getActiveTools(),"plan"])];pi.setActiveTools(["plan"]);}
   else if(state.forceEdit){implementationTools??=[...new Set([...pi.getActiveTools(),"plan"])];pi.setActiveTools(implementationTools.filter(name=>name==="plan"||/^(?:write|edit|apply_patch)(?:_|$)/.test(name)));}
   else if(implementationTools)pi.setActiveTools(implementationTools);
  };
@@ -49,6 +50,7 @@ export function installPlanning(pi,{env=process.env,cwd=process.cwd(),bash,ask=(
   if(event.toolName==="plan")return;
   try{
    await request({action:"progress",discovery:false});
+   if(state.needsReview&&(READ.has(event.toolName)||event.toolName==="bash"||event.toolName==="agent_task")&&!["web_search","web_fetch"].includes(event.toolName))return {block:true,reason:"Use plan reconcile now; local inspection is paused until the existing specs and latest request are reconciled."};
    if(state.forceEdit&&(READ.has(event.toolName)||event.toolName==="bash"||event.toolName==="agent_task"))return {block:true,reason:state.nextAction};
    if(READ.has(event.toolName)||event.toolName==="bash"||event.toolName==="agent_task")await request({action:"progress",discovery:true});
   }catch(e){return {block:true,reason:e.message};}

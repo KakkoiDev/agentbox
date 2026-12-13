@@ -89,3 +89,12 @@ test('varied bash/library discovery hits a finite budget; write/edit stay availa
  assert.equal(await hooks.tool_call({toolName:'write',input:{path:'/project/app/test.py'}}),undefined);
  state.forceEdit=false;await hooks.tool_result({toolName:'write',content:[]});assert.deepEqual(active,['bash','read','write','edit','web_search','plan']);
 });
+
+test('request reconciliation cannot evade the progress guard by inspecting before accepting the roadmap',async()=>{
+ const hooks={},state={needsReview:true,online:true,tasks:[],active:null};let active=['bash','read','write','edit','web_search','web_fetch','plan'];
+ installPlanning({on:(n,f)=>hooks[n]=f,registerTool:()=>{},getActiveTools:()=>active,setActiveTools:n=>{active=n;}},{env:{AGENTBOX_PLAN_SOCKET:'fake'},ask:async()=>({ok:true,result:state})});
+ await hooks.before_agent_start({prompt:'Continue',systemPrompt:''});assert.deepEqual(active,['web_search','web_fetch','plan']);
+ assert.equal((await hooks.tool_call({toolName:'bash',input:{command:'cat framework.py'}})).block,true);
+ assert.equal((await hooks.tool_call({toolName:'read',input:{path:'framework.py'}})).block,true);
+ state.needsReview=false;state.forceEdit=true;await hooks.before_agent_start({systemPrompt:''});assert.deepEqual(active,['write','edit','plan']);
+});
