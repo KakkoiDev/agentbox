@@ -14,7 +14,7 @@ const task={title:"Add answer",kind:"code",files:["answer.mjs","tests/"],done_wh
 function code(work,value=42){mkdirSync(join(work,"tests"),{recursive:true});writeFileSync(join(work,"answer.mjs"),`export const answer=${value};`);writeFileSync(join(work,"tests/answer.test.mjs"),`import {test} from 'node:test';import assert from 'node:assert/strict';import {answer} from '../answer.mjs';test('actual answer',()=>assert.equal(answer,42));`);}
 test("plan persists intent and ordered tasks; actual failed tests cannot advance; success survives restart",async()=>{
  const {manager,work,stateFile}=fixture();
- await manager.run({action:"request",text:"Build an answer"});
+ await manager.run({action:"request",text:"Build an answer",userInput:true});
  await manager.run({action:"propose",intent:"Return 42",tasks:[task,{title:"Document answer",kind:"docs",files:["README.md"],done_when:"README describes 42",checks:[{argv:[process.execPath,"-e","if(!require('fs').readFileSync('README.md','utf8').includes('42'))process.exit(1)"]}]}]});
  assert.match(readFileSync(join(work,".agentbox/plan/INTENT.md"),"utf8"),/Build an answer/);
  await assert.rejects(manager.run({action:"verify"}),/No task artifact changed/);
@@ -103,7 +103,9 @@ test('roadmap precedes preparation, every todo has a task, and real red/green cy
  await assert.rejects(manager.run({action:'red'}),/Red requires/,'passing tests are not red');
  code(work,0);await manager.run({action:'red'});assert.equal(manager.status().phase,'implement');
  const resumed=createWorkflow({work,stateFile,requireRoadmap:true,requireBrief:true,runCheck:(argv,signal)=>runProcess(argv[0],argv.slice(1),work,{signal})});
- assert.equal(resumed.status().phase,'implement','red evidence survives restart');
+ assert.equal(resumed.status().phase,'reconcile');
+ await resumed.run({action:'reconcile',request_id:resumed.status().review.request_id,decision:'continue',summary:'Existing tasks still cover the requested answer and docs; task 001 has red evidence and is unfinished.'});
+ assert.equal(resumed.status().phase,'implement','red evidence survives restart and request review');
  code(work);await resumed.run({action:'verify'});assert.equal(resumed.status().active,'002');
  writeFileSync(join(work,'README.md'),'42');await resumed.run({action:'verify'});assert.equal(resumed.status().phase,'complete');
  assert.match(readFileSync(join(work,'.agentbox/plan/ROADMAP.md'),'utf8'),/\[x\].*002/);

@@ -48,8 +48,8 @@ test('waiting for clarification pauses active edits and shell writes and defeats
  const result=await tools.find(t=>t.name==='bash').execute('id',{command:'git status'});
  assert.equal(result.details.inspection,true);assert.equal(calls.at(-1).action,'inspect');
  assert.equal((await hooks.agent_before_settle({outcome:'completed',continue:true})).continue,false);
- hooks.input({source:'extension',text:'Continue'});await hooks.before_agent_start({prompt:'Continue',systemPrompt:''});assert.equal(calls.at(-1).userInput,false);
- hooks.input({source:'interactive',text:'Read-only'});await hooks.before_agent_start({prompt:'Read-only',systemPrompt:''});assert.equal(calls.at(-1).userInput,true);
+ await hooks.input({source:'extension',text:'Continue'});await hooks.before_agent_start({prompt:'Continue',systemPrompt:''});assert.equal(calls.at(-1).userInput,false);
+ await hooks.input({source:'interactive',text:'Read-only'});await hooks.before_agent_start({prompt:'Read-only',systemPrompt:''});assert.ok(calls.some(c=>c.action==='request'&&c.text==='Read-only'&&c.userInput===true));
 });
 test('initial briefing narrows the tool loadout, then restores implementation tools including plan',async()=>{
  const hooks={},state={tasks:[],active:null,needsBrief:true};let active=['bash','read','write'];
@@ -66,4 +66,16 @@ test('roadmap phase exposes only plan and prepared tasks continue directly into 
  const r=await tools.find(t=>t.name==='plan').execute('p',{action:'prepare'});assert.match(r.content[0].text,/NEXT: Start immediately/);
  assert.deepEqual(active,['bash','read','write','plan']);
  const continuation=await hooks.agent_before_settle({outcome:'completed'});assert.match(continuation.entries[0].content,/Start immediately/);
+});
+
+test('real mid-turn input immediately requests review and routes shell execution back to inspection',async()=>{
+ const hooks={},tools=[],calls=[],state={tasks:[{id:'001',files:['app/']}],active:'001',needsReview:false};
+ installPlanning({on:(n,f)=>hooks[n]=f,registerTool:t=>tools.push(t)},{env:{AGENTBOX_PLAN_SOCKET:'fake'},cwd:'/project',bash:{name:'bash',description:'shell',execute:async()=>({content:[{type:'text',text:'write execution'}]})},ask:async req=>{calls.push(req);if(req.action==='request'&&req.userInput)state.needsReview=true;return {ok:true,result:req.action==='inspect'?{code:0,out:'read only',err:''}:state};}});
+ await hooks.input({source:'interactive',text:'Also add file editing'});
+ assert.equal(calls.at(-1).action,'request');assert.equal(state.needsReview,true);
+ assert.equal((await hooks.tool_call({toolName:'write',input:{path:'/project/app/tui.py'}})).block,true);
+ const shell=await tools.find(t=>t.name==='bash').execute('b',{command:'git status'});assert.equal(shell.details.inspection,true);
+ await hooks.before_agent_start({prompt:'Also add file editing',systemPrompt:''});
+ assert.equal(calls.filter(c=>c.action==='request'&&c.userInput).length,1,'same input is not recorded twice at turn start');
+ state.active=null;assert.equal((await hooks.agent_before_settle({outcome:'completed'})).continue,true,'completed old roadmap cannot suppress pending request review');
 });

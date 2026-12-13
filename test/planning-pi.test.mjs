@@ -20,7 +20,7 @@ test('real Pi creates roadmap, clarifies, prepares, inspects and completes an ac
   broker=await serveDelegation(manager,join(tmp,'plan.sock'));
   server=createServer(async(req,res)=>{
    for await(const chunk of req){} // Consume the request; responses are deterministic tool calls.
-   const step=steps[count++];const delta=step?{role:'assistant',tool_calls:[{index:0,id:`call${count}`,type:'function',function:{name:step.name,arguments:JSON.stringify(step.arguments)}}]}:{role:'assistant',content:'Verified.'};
+   const step=steps[count++];if(step?.arguments?.request_id==='CURRENT')step.arguments.request_id=manager.status().review.request_id;const delta=step?{role:'assistant',tool_calls:[{index:0,id:`call${count}`,type:'function',function:{name:step.name,arguments:JSON.stringify(step.arguments)}}]}:{role:'assistant',content:'Verified.'};
    res.writeHead(200,{'content-type':'text/event-stream'});
    const chunk=(delta,finish_reason)=>JSON.stringify({id:`chat${count}`,object:'chat.completion.chunk',created:1,model:'fixture',choices:[{index:0,delta,finish_reason}]});
    res.end(`data: ${chunk(delta,null)}\n\ndata: ${chunk({},step?'tool_calls':'stop')}\n\ndata: [DONE]\n\n`);
@@ -41,5 +41,9 @@ test('real Pi creates roadmap, clarifies, prepares, inspects and completes an ac
   assert.equal(manager.status().active,null,JSON.stringify(manager.status()));assert.equal(manager.status().tasks[0]?.status,'done',result.out+'\n'+result.err);
   const taskEvidence=readFileSync(join(work,'.agentbox/plan/tasks/001.md'),'utf8');assert.match(taskEvidence,/Red evidence/);assert.match(taskEvidence,/Exit 1; tests 1/);assert.match(taskEvidence,/Exit 0; tests 1/);
   assert.equal(readFileSync(join(work,'answer.txt'),'utf8'),'READY\n');assert.match(readFileSync(join(work,'.agentbox/plan/ROADMAP.md'),'utf8'),/\[x\]/);
+  steps=[{name:'plan',arguments:{action:'reconcile',request_id:'CURRENT',decision:'update',summary:'The exact answer is verified. The new request adds documentation, so retain task 001 and append a README task.',intent:'Exact answer and documentation',tasks:[{title:'Document answer',kind:'docs',files:['README.md'],done_when:'README contains READY',checks:[{argv:[process.execPath,'-e',"if(require('fs').readFileSync('README.md','utf8')!=='READY')process.exit(1)"]}]}]}},{name:'bash',arguments:{command:'printf READY > README.md'}},{name:'plan',arguments:{action:'verify'}}];count=0;
+  const followup=await runProcess('sandbox-exec',['-f',parent,'pi','--model','fixture/fixture','-e',join(pkg,'extensions/planning/index.ts'),'-p','Also document the answer in README.md. Preserve the completed answer task.'],work,{timeout:20000,env:{...process.env,PI_CODING_AGENT_DIR:state,AGENTBOX_PLAN_SOCKET:broker.socket}});
+  assert.equal(followup.code,0,followup.out+'\n'+followup.err);assert.deepEqual(manager.status().tasks.map(t=>[t.id,t.status]),[['001','done'],['002','done']]);assert.equal(readFileSync(join(work,'README.md'),'utf8'),'READY');assert.equal(manager.status().needsReview,false);
+
  }finally{await broker?.close();if(server)await new Promise(resolve=>server.close(resolve));}
 });
