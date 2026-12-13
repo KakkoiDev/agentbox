@@ -84,9 +84,9 @@ test('varied bash/library discovery hits a finite budget; write/edit stay availa
  const hooks={},tools=[],state={tasks:[{id:'001',files:['app/']}],active:'001',forceEdit:false,nextAction:'Write the test now'};let active=['bash','read','write','edit','web_search','plan'],calls=0;
  installPlanning({on:(n,f)=>hooks[n]=f,registerTool:t=>tools.push(t),getActiveTools:()=>active,setActiveTools:n=>{active=n;}},{env:{AGENTBOX_PLAN_SOCKET:'fake'},cwd:'/project',ask:async req=>{if(req.action==='progress'&&req.discovery)state.forceEdit=++calls>=8;return {ok:true,result:state};}});
  for(let i=0;i<8;i++)assert.equal(await hooks.tool_call({toolName:'read',input:{path:`/project/file${i}`}}),undefined);
- assert.deepEqual(active,['write','edit']);
+ assert.deepEqual(active,['write','edit','plan']);
  assert.equal((await hooks.tool_call({toolName:'bash',input:{command:'cat more.py'}})).block,true);
- assert.equal(await hooks.tool_call({toolName:'write',input:{path:'/project/app/test.py'}}),undefined);
+ assert.equal(await hooks.tool_call({toolName:'write',input:{path:'/project/app/test.py',content:'def test_directory_contents():\n    expected = [1, 2, 3]\n    assert sorted(expected) == [1, 2, 3]\n'}}),undefined);
  state.forceEdit=false;await hooks.tool_result({toolName:'write',content:[]});assert.deepEqual(active,['bash','read','write','edit','web_search','plan']);
 });
 
@@ -96,13 +96,13 @@ test('request reconciliation cannot evade the progress guard by inspecting befor
  await hooks.before_agent_start({prompt:'Continue',systemPrompt:''});assert.deepEqual(active,['web_search','web_fetch','plan']);
  assert.equal((await hooks.tool_call({toolName:'bash',input:{command:'cat framework.py'}})).block,true);
  assert.equal((await hooks.tool_call({toolName:'read',input:{path:'framework.py'}})).block,true);
- state.needsReview=false;state.forceEdit=true;await hooks.before_agent_start({systemPrompt:''});assert.deepEqual(active,['write','edit']);
+ state.needsReview=false;state.forceEdit=true;await hooks.before_agent_start({systemPrompt:''});assert.deepEqual(active,['write','edit','plan']);
 });
 
 test('exhausted tasks expose a path-free test writer, reject placeholders and reject arbitrary stale writes',async()=>{
  const hooks={},tools=[],state={forceEdit:true,tasks:[{id:'001',files:['tests/test_tui.py'],test_files:['tests/test_tui.py']}],active:'001'};let active=['bash','read','write','edit','plan'],written;
  installPlanning({on:(n,f)=>hooks[n]=f,registerTool:t=>tools.push(t),getActiveTools:()=>active,setActiveTools:n=>{active=n;}},{cwd:'/project',env:{AGENTBOX_PLAN_SOCKET:'fake'},write:{execute:async(_id,params)=>{written=params;return {content:[{type:'text',text:'written'}]};}},ask:async()=>({ok:true,result:state})});
- await hooks.before_agent_start({systemPrompt:''});assert.deepEqual(active,['write_task_test']);
+ await hooks.before_agent_start({systemPrompt:''});assert.deepEqual(active,['write','edit','plan','write_task_test']);
  assert.equal((await hooks.tool_call({toolName:'write',input:{path:'/project/tests/test_tui.py',content:'x'}})).block,true);
  const writer=tools.find(t=>t.name==='write_task_test');const bad=await writer.execute('t',{content:'x'});assert.equal(bad.isError,true);assert.equal(written,undefined);
  const content='def test_directory_contents(tmp_path):\n    expected = ["example.txt"]\n    assert sorted(expected) == ["example.txt"]\n';
@@ -133,4 +133,28 @@ test('failed cd reports the real working directory and a concrete way to avoid t
  const hooks={},tools=[],state={tasks:[{id:'001',files:['app/']}],active:'001'};
  installPlanning({on:(n,f)=>hooks[n]=f,registerTool:t=>tools.push(t)},{cwd:'/project',env:{AGENTBOX_PLAN_SOCKET:'fake'},bash:{name:'bash',description:'shell',execute:async()=>({isError:true,content:[{type:'text',text:'/bin/bash: cd: /project typo: No such file or directory'}]})},ask:async()=>({ok:true,result:state})});
  const result=await tools.find(t=>t.name==='bash').execute('b',{command:'cd /project typo && echo ok'});assert.equal(result.isError,true);assert.match(result.content.at(-1).text,/Bash already starts in \/project/);
+});
+
+test('recovery permits implementation and real checks without rewriting a test, but blocks discovery and placeholder writes',async()=>{
+ const state={forceEdit:true,executionProgress:{task:'001',calls:8},tasks:[{id:'001',files:['app.py','test_app.py'],test_files:['test_app.py']}],active:'001'};
+ const {hooks}=harness(state);
+ await hooks.before_agent_start({systemPrompt:''});
+ for(const action of ['status','red','verify','revise'])assert.equal(await hooks.tool_call({toolName:'plan',input:{action}}),undefined);
+ assert.equal(await hooks.tool_call({toolName:'edit',input:{path:'app.py',oldText:'return 0',newText:'return 42'}}),undefined);
+ assert.equal(await hooks.tool_call({toolName:'write',input:{path:'app.py',content:'def answer():\n    """Return the answer required by the active task acceptance test."""\n    return 42\n'}}),undefined);
+ assert.equal((await hooks.tool_call({toolName:'write',input:{path:'app.py',content:'x'}})).block,true);
+ assert.equal((await hooks.tool_call({toolName:'edit',input:{path:'app.py',oldText:'return 0',newText:'x'}})).block,true);
+ assert.equal((await hooks.tool_call({toolName:'edit',input:{path:'other.py',oldText:'0',newText:'42'}})).block,true);
+ assert.equal((await hooks.tool_call({toolName:'bash',input:{command:'cat more.py'}})).block,true);
+});
+test('observed artifact progress clears old denials instead of aborting a later recovery episode',async()=>{
+ const hooks={};let calls=8,aborts=0;
+ installPlanning({on:(n,f)=>hooks[n]=f,registerTool:()=>{}},{cwd:'/project',env:{AGENTBOX_PLAN_SOCKET:'fixture'},ask:async()=>({ok:true,result:{forceEdit:calls>=8,executionProgress:{task:'001',calls},tasks:[{id:'001',files:['app.py']}],active:'001'}})});
+ const ctx={abort:()=>aborts++};
+ await hooks.before_agent_start({systemPrompt:''});
+ for(let i=0;i<5;i++)assert.equal((await hooks.tool_call({toolName:'bash',input:{command:`cat old${i}`}},ctx)).block,true);
+ calls=0;await hooks.tool_result({toolName:'edit',content:[]});
+ calls=8;await hooks.before_agent_start({systemPrompt:''});
+ assert.equal((await hooks.tool_call({toolName:'bash',input:{command:'cat new'}},ctx)).block,true);
+ assert.equal(aborts,0,'old failures cannot consume the next no-progress episode');
 });
