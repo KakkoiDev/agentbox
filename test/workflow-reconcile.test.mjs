@@ -78,3 +78,10 @@ test('review IDs are short monotonic tokens that local models can copy without d
  await manager.run({action:'request',text:'Add another requirement',userInput:true});const next=manager.status().review.request_id;assert.equal(Number(next.slice(1)),Number(first.slice(1))+1);
  await assert.rejects(manager.run({action:'reconcile',request_id:first,decision:'continue',summary:'Old input'}),/Stale/);
 });
+
+test('continuation accepts empty optional arrays without interpreting them as a specification change',async()=>{
+ const {manager}=fixture();await prepare(manager,[spec('First','first.md')]);
+ await manager.run({action:'request',text:'Continue unchanged',userInput:true});
+ await reconcile(manager,{decision:'continue',items:[],tasks:[],updates:[]});
+ assert.equal(manager.status().needsReview,false);assert.equal(manager.status().tasks[0].title,'First');
+});

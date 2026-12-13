@@ -16,19 +16,18 @@ test('active scope and publisher gates remain enforced; verified tasks can settl
  assert.equal((await hooks.tool_call({toolName:'bash',input:{command:'git push'}})).block,true);
  state.active=null;assert.equal(await hooks.agent_before_settle({outcome:'completed'}),undefined);
 });
-test('discovery permits ordinary compound reads but repeated echo calls abort the turn',async()=>{
+test('discovery permits ordinary compound reads but repeated echo calls settle normally without aborting',async()=>{
  const {hooks}=harness({tasks:[],active:null});let aborted=0;const ctx={abort:()=>aborted++,ui:{notify:()=>{}}};
  assert.equal(await hooks.tool_call({toolName:'bash',input:{command:'pwd && ls -la; echo "---"; cat README.md 2>/dev/null | head -5'}},ctx),undefined);
  for(let i=0;i<3;i++)assert.equal(await hooks.tool_call({toolName:'bash',input:{command:'echo hi'}},ctx),undefined);
- assert.equal((await hooks.tool_call({toolName:'bash',input:{command:'echo hi'}},ctx)).block,true);assert.equal(aborted,1);
- assert.equal(await hooks.agent_before_settle({outcome:'completed'}),undefined);
- hooks.before_provider_request({},ctx);assert.equal(aborted,2);
+ assert.equal((await hooks.tool_call({toolName:'bash',input:{command:'echo hi'}},ctx)).block,true);assert.equal(aborted,0);
+ assert.equal((await hooks.agent_before_settle({outcome:'completed'})).continue,false);
  hooks.input();assert.equal(await hooks.tool_call({toolName:'bash',input:{command:'echo hi'}},ctx),undefined);
 });
 test('varied blocked commands also have a finite budget',async()=>{
  const {hooks}=harness({tasks:[],active:null});let aborted=0;
  for(let i=0;i<6;i++)assert.equal((await hooks.tool_call({toolName:'write',input:{path:`file${i}`}}, {abort:()=>aborted++})).block,true);
- assert.equal(aborted,1);
+ assert.equal(aborted,0);
 });
 
 test('ordinary git, diff and Python inspection is routed through the read-only host service before planning',async()=>{
@@ -80,29 +79,29 @@ test('real mid-turn input immediately requests review and routes shell execution
  state.active=null;assert.equal((await hooks.agent_before_settle({outcome:'completed'})).continue,true,'completed old roadmap cannot suppress pending request review');
 });
 
-test('varied bash/library discovery hits a finite budget; write/edit stay available and restore tools after progress',async()=>{
+test('discovery progress is tracked without starving the tools needed for implementation',async()=>{
  const hooks={},tools=[],state={tasks:[{id:'001',files:['app/']}],active:'001',forceEdit:false,nextAction:'Write the test now'};let active=['bash','read','write','edit','web_search','plan'],calls=0;
  installPlanning({on:(n,f)=>hooks[n]=f,registerTool:t=>tools.push(t),getActiveTools:()=>active,setActiveTools:n=>{active=n;}},{env:{AGENTBOX_PLAN_SOCKET:'fake'},cwd:'/project',ask:async req=>{if(req.action==='progress'&&req.discovery)state.forceEdit=++calls>=8;return {ok:true,result:state};}});
  for(let i=0;i<8;i++)assert.equal(await hooks.tool_call({toolName:'read',input:{path:`/project/file${i}`}}),undefined);
- assert.deepEqual(active,['write','edit','plan']);
- assert.equal((await hooks.tool_call({toolName:'bash',input:{command:'cat more.py'}})).block,true);
+ assert.ok(active.includes('read'));assert.ok(active.includes('bash'));assert.ok(active.includes('plan'));
+ assert.equal(await hooks.tool_call({toolName:'bash',input:{command:'cat more.py'}}),undefined);
  assert.equal(await hooks.tool_call({toolName:'write',input:{path:'/project/app/test.py',content:'def test_directory_contents():\n    expected = [1, 2, 3]\n    assert sorted(expected) == [1, 2, 3]\n'}}),undefined);
  state.forceEdit=false;await hooks.tool_result({toolName:'write',content:[]});assert.deepEqual(active,['bash','read','write','edit','web_search','plan']);
 });
 
-test('request reconciliation cannot evade the progress guard by inspecting before accepting the roadmap',async()=>{
+test('request reconciliation still pauses local inspection until specs are accepted',async()=>{
  const hooks={},state={needsReview:true,online:true,tasks:[],active:null};let active=['bash','read','write','edit','web_search','web_fetch','plan'];
  installPlanning({on:(n,f)=>hooks[n]=f,registerTool:()=>{},getActiveTools:()=>active,setActiveTools:n=>{active=n;}},{env:{AGENTBOX_PLAN_SOCKET:'fake'},ask:async()=>({ok:true,result:state})});
  await hooks.before_agent_start({prompt:'Continue',systemPrompt:''});assert.deepEqual(active,['web_search','web_fetch','plan']);
  assert.equal((await hooks.tool_call({toolName:'bash',input:{command:'cat framework.py'}})).block,true);
  assert.equal((await hooks.tool_call({toolName:'read',input:{path:'framework.py'}})).block,true);
- state.needsReview=false;state.forceEdit=true;await hooks.before_agent_start({systemPrompt:''});assert.deepEqual(active,['write','edit','plan']);
+ state.needsReview=false;state.forceEdit=true;await hooks.before_agent_start({systemPrompt:''});assert.ok(active.includes('read'));assert.ok(active.includes('bash'));assert.ok(active.includes('plan'));
 });
 
 test('exhausted tasks expose a path-free test writer, reject placeholders and reject arbitrary stale writes',async()=>{
  const hooks={},tools=[],state={forceEdit:true,tasks:[{id:'001',files:['tests/test_tui.py'],test_files:['tests/test_tui.py']}],active:'001'};let active=['bash','read','write','edit','plan'],written;
  installPlanning({on:(n,f)=>hooks[n]=f,registerTool:t=>tools.push(t),getActiveTools:()=>active,setActiveTools:n=>{active=n;}},{cwd:'/project',env:{AGENTBOX_PLAN_SOCKET:'fake'},write:{execute:async(_id,params)=>{written=params;return {content:[{type:'text',text:'written'}]};}},ask:async()=>({ok:true,result:state})});
- await hooks.before_agent_start({systemPrompt:''});assert.deepEqual(active,['write','edit','plan','write_task_test']);
+ await hooks.before_agent_start({systemPrompt:''});assert.ok(active.includes('write_task_test'));assert.ok(active.includes('bash'));assert.ok(active.includes('read'));
  assert.equal((await hooks.tool_call({toolName:'write',input:{path:'/project/tests/test_tui.py',content:'x'}})).block,true);
  const writer=tools.find(t=>t.name==='write_task_test');const bad=await writer.execute('t',{content:'x'});assert.equal(bad.isError,true);assert.equal(written,undefined);
  const content='def test_directory_contents(tmp_path):\n    expected = ["example.txt"]\n    assert sorted(expected) == ["example.txt"]\n';
@@ -135,7 +134,7 @@ test('failed cd reports the real working directory and a concrete way to avoid t
  const result=await tools.find(t=>t.name==='bash').execute('b',{command:'cd /project typo && echo ok'});assert.equal(result.isError,true);assert.match(result.content.at(-1).text,/Bash already starts in \/project/);
 });
 
-test('recovery permits implementation and real checks without rewriting a test, but blocks discovery and placeholder writes',async()=>{
+test('recovery permits implementation and real checks without rewriting a test, while keeping necessary reads and rejecting placeholder writes',async()=>{
  const state={forceEdit:true,executionProgress:{task:'001',calls:8},tasks:[{id:'001',files:['app.py','test_app.py'],test_files:['test_app.py']}],active:'001'};
  const {hooks}=harness(state);
  await hooks.before_agent_start({systemPrompt:''});
@@ -145,16 +144,45 @@ test('recovery permits implementation and real checks without rewriting a test, 
  assert.equal((await hooks.tool_call({toolName:'write',input:{path:'app.py',content:'x'}})).block,true);
  assert.equal((await hooks.tool_call({toolName:'edit',input:{path:'app.py',oldText:'return 0',newText:'x'}})).block,true);
  assert.equal((await hooks.tool_call({toolName:'edit',input:{path:'other.py',oldText:'0',newText:'42'}})).block,true);
- assert.equal((await hooks.tool_call({toolName:'bash',input:{command:'cat more.py'}})).block,true);
+ assert.equal(await hooks.tool_call({toolName:'bash',input:{command:'cat more.py'}}),undefined);
 });
 test('observed artifact progress clears old denials instead of aborting a later recovery episode',async()=>{
  const hooks={};let calls=8,aborts=0;
  installPlanning({on:(n,f)=>hooks[n]=f,registerTool:()=>{}},{cwd:'/project',env:{AGENTBOX_PLAN_SOCKET:'fixture'},ask:async()=>({ok:true,result:{forceEdit:calls>=8,executionProgress:{task:'001',calls},tasks:[{id:'001',files:['app.py']}],active:'001'}})});
  const ctx={abort:()=>aborts++};
  await hooks.before_agent_start({systemPrompt:''});
- for(let i=0;i<5;i++)assert.equal((await hooks.tool_call({toolName:'bash',input:{command:`cat old${i}`}},ctx)).block,true);
+ for(let i=0;i<5;i++)assert.equal((await hooks.tool_call({toolName:'edit',input:{path:`outside${i}.py`,oldText:'a',newText:'b'}},ctx)).block,true);
  calls=0;await hooks.tool_result({toolName:'edit',content:[]});
  calls=8;await hooks.before_agent_start({systemPrompt:''});
- assert.equal((await hooks.tool_call({toolName:'bash',input:{command:'cat new'}},ctx)).block,true);
+ assert.equal((await hooks.tool_call({toolName:'edit',input:{path:'outside-new.py',oldText:'a',newText:'b'}},ctx)).block,true);
  assert.equal(aborts,0,'old failures cannot consume the next no-progress episode');
+});
+
+test('three status polls switch to implementation, a concrete scope blocker restores planning, and failing tests retain implementation',async()=>{
+ const hooks={},tools=[];let active=['read','bash','write','edit','plan'],failure='Changes outside active task scope: scratch.py',checks=0,aborts=0;
+ const state={active:'001',tasks:[{id:'001',files:['app.py'],checks:[{argv:['pytest']}]}]};
+ installPlanning({on:(n,f)=>hooks[n]=f,registerTool:t=>tools.push(t),getActiveTools:()=>active,setActiveTools:n=>active=n},{cwd:'/project',env:{AGENTBOX_PLAN_SOCKET:'fixture'},ask:async req=>{
+  if(req.action==='verify'){checks++;if(failure)return {ok:false,error:failure};state.active=null;}
+  return {ok:true,result:structuredClone(state)};
+ }});
+ await hooks.before_agent_start({systemPrompt:''});
+ for(let i=0;i<2;i++)assert.equal(await hooks.tool_call({toolName:'plan',input:{action:'status'}}),undefined);
+ const switched=await hooks.tool_call({toolName:'plan',input:{action:'status'}},{abort:()=>aborts++});
+ assert.equal(switched.block,true);assert.match(switched.reason,/Implementation mode/);assert.equal(aborts,0);
+ assert.ok(!active.includes('plan'));for(const t of ['read','bash','write','edit','task_check'])assert.ok(active.includes(t),t);
+ assert.equal(await hooks.tool_call({toolName:'bash',input:{command:'cat app.py'}}),undefined);
+ const check=tools.find(t=>t.name==='task_check');const blocked=await check.execute('1',{});
+ assert.equal(blocked.isError,true);assert.match(blocked.content[0].text,/Returned to planning/);assert.ok(active.includes('plan'));
+ // A legitimate scope revision must not be intercepted as another status poll.
+ assert.equal(await hooks.tool_call({toolName:'plan',input:{action:'revise'}}),undefined);
+ failure='Verification failed or executed no tests; active task remains 001\n1 failed';
+ const red=await check.execute('2',{});assert.equal(red.isError,true);assert.match(red.content[0].text,/Remain in implementation/);assert.ok(!active.includes('plan'));
+ failure='';const done=await check.execute('3',{});assert.equal(done.isError,undefined);assert.equal(state.active,null);assert.equal(checks,3);assert.ok(active.includes('plan'));
+});
+test('implementation cannot settle as complete before the harness checks the active task',async()=>{
+ const hooks={},tools=[];let active=['bash','write','plan'],checks=0;
+ const state={active:'001',tasks:[{id:'001',files:['app.py']}]};
+ installPlanning({on:(n,f)=>hooks[n]=f,registerTool:t=>tools.push(t),getActiveTools:()=>active,setActiveTools:n=>active=n},{env:{AGENTBOX_PLAN_SOCKET:'fixture'},ask:async req=>{if(req.action==='verify'){checks++;return {ok:false,error:'Changes outside active task scope: scratch.py'};}return {ok:true,result:state};}});
+ await hooks.before_agent_start({systemPrompt:''});for(let i=0;i<3;i++)await hooks.tool_call({toolName:'plan',input:{action:'status'}});
+ const settled=await hooks.agent_before_settle({outcome:'completed',entries:[]});assert.equal(checks,1);assert.equal(settled.continue,true);assert.match(settled.entries[0].content,/scratch.py/);assert.ok(active.includes('plan'));assert.equal(state.active,'001');
 });
