@@ -2,7 +2,7 @@
 
 Native parent sessions enable planning by default. Start `agentbox --net` to research with the existing SearXNG service before choosing an approach. Use `--no-plan` for quick tasks and benchmarks. Disposable children skip the parent workflow.
 
-The `plan` tool writes `.agentbox/plan/INTENT.md`, `ROADMAP.md`, `SOURCES.md` and `tasks/001.md` onwards. The primary model must propose intent, ordered tasks, explicit file scopes, acceptance criteria and executable check argument arrays before implementation. It owns integration; children only accelerate bounded work. Existing scaffolding should be reused.
+The `plan` tool writes `.agentbox/plan/INTENT.md`, `ROADMAP.md`, `SOURCES.md` and `tasks/001.md` onwards. The primary model first records intent and a roadmap todo list, then prepares one task per todo with explicit file scopes, acceptance criteria and executable check argument arrays before implementation. It owns integration; children only accelerate bounded work. Existing scaffolding should be reused.
 
 `plan verify` runs the declared checks in a separate sandbox. Failed checks, zero tests for code tasks, out of scope changes or source changes during verification prevent advancement. Positive test counts are recognized for Node, unittest and pytest output. Passing checks are evidence, not proof that the acceptance criteria cover every requirement. Review behavior and test boundary cases.
 
@@ -65,3 +65,22 @@ The prompt-only live Majorana trial `9f01cd37-eae4-4215-8cec-7463dea49e1f` did n
 The resulting implementation adds `plan brief` as the required first step for a new workflow. It records `intent` (goal), `user_flow`, `success`, `assumptions`, and `questions`. During this phase only the plan tool is exposed, preventing prolonged tool/library investigation before understanding the product. A clear specification can use `questions: []` and unlock project tools without user confirmation. Open product choices produce 1–3 questions and persist a waiting state. After an actual reply, the model must review and complete the brief before the tools unlock; receiving arbitrary text does not automatically establish a complete scope. Existing workflows with an intent retain their progress rather than being forcibly migrated. `--no-plan` skips this mode; saved `planningBrief: false` disables the mandatory initial brief while retaining planning.
 
 The real Pi integration test now exercises this complete brief/question/reply/brief-review sequence before actual inspection, implementation and verification. Unit tests cover clear specifications that need no questions and tool restoration including the plan tool. These use a deterministic provider. The stricter phase has not yet been validated with a fresh live Majorana trial, so the failed prompt-only run must not be used as evidence that the model now asks good questions unaided.
+
+## Roadmap first, then immediate red/green implementation
+
+New parent workflows now start with `plan roadmap`, providing `intent` and an ordered `items` array of todo titles. ROADMAP.md exists before repository exploration. It initially shows unprepared todos rather than pretending task specifications already exist. Material product questions are resolved with brief/clarify after that initial list; the list is provisional until requirements are clear. A clear request needs no approval round.
+
+Next, bounded inspection and (with `--net`) matching-source research support `plan prepare`: one scoped task for every roadmap item, in order, using the same titles. Every task has files, done_when and executable checks; code tasks additionally name `test_files` within their scope. All tasks must be prepared before implementation unlocks. `propose` remains a compatibility alias; `revise` preserves completed tasks and updates the remaining roadmap together with its task definitions.
+
+Preparation ends planning. The tool response and settle hook provide the next concrete action: start the active task immediately, rather than rereading the requirements or redesigning the project. For code tasks the cycle is red → green → next red:
+
+1. Write the behavior test and any minimal implementation stub needed to execute it.
+2. Call `plan red`. The host runs declared checks and requires a real executed test with an assertion failure. Missing modules/dependencies, syntax errors and empty suites are rejected as red evidence.
+3. Implement the behavior and call `plan verify`. It runs all declared checks; the recorded test files must be unchanged since red. Editing tests requires observing red again.
+4. After successful verification and publication, proceed directly to the next task. Non-code tasks use verification without the red requirement.
+
+Red and green evidence is persisted in host state, traces and task Markdown. Existing prepared workflows retain their state and can continue without a retroactive red requirement; revised code tasks use the new cycle. `--no-plan` still bypasses this workflow for quick work and benchmarks. `planningBrief: false` skips the mandatory brief, not the initial roadmap or code-task checks.
+
+The host enforces roadmap/task correspondence and observed red/green checks, not semantic test quality or model thought duration. Test-runner output recognition supports Node, unittest and pytest conventions and is a heuristic, not proof that a failure is relevant to the user's requirement. Strong acceptance criteria and behavior-level review remain necessary. A model can still spend too long reasoning between tools; the new phase instructions are not a measured inference-speed improvement.
+
+Validation for the roadmap-first change: all 298 tests passed. The strengthened real Pi integration test then passed a complete roadmap → question/reply → task preparation → executed failing assertion → implementation → passing verification sequence, including persisted red/green task evidence. Its local provider is deterministic; it proves the harness transitions and real subprocess checks, not that Flint will follow the guidance promptly. No live Flint planning benchmark was run alongside the user’s active Nav inference. The running Nav process is not hot-reloaded; restart Agentbox to load these changes, preserving the existing task state.

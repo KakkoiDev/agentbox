@@ -57,3 +57,13 @@ test('initial briefing narrows the tool loadout, then restores implementation to
  await hooks.before_agent_start({prompt:'Build a browser',systemPrompt:''});assert.deepEqual(active,['plan']);
  state.needsBrief=false;await hooks.before_agent_start({prompt:'Requirements are explicit',systemPrompt:''});assert.deepEqual(active,['bash','read','write','plan']);
 });
+
+test('roadmap phase exposes only plan and prepared tasks continue directly into red',async()=>{
+ const hooks={},tools=[],state={needsRoadmap:true,needsBrief:false,tasks:[],active:null,phase:'roadmap',nextAction:'Create the todo list'};let active=['bash','read','write'];
+ installPlanning({on:(n,f)=>hooks[n]=f,registerTool:t=>tools.push(t),getActiveTools:()=>active,setActiveTools:n=>{active=n;}},{env:{AGENTBOX_PLAN_SOCKET:'fake'},ask:async()=>({ok:true,result:state})});
+ await hooks.before_agent_start({prompt:'Build',systemPrompt:''});assert.deepEqual(active,['plan']);
+ state.needsRoadmap=false;state.phase='red';state.active='001';state.tasks=[{id:'001',files:['src/','tests/']}];state.nextAction='Start immediately: write a failing test and call plan red';
+ const r=await tools.find(t=>t.name==='plan').execute('p',{action:'prepare'});assert.match(r.content[0].text,/NEXT: Start immediately/);
+ assert.deepEqual(active,['bash','read','write','plan']);
+ const continuation=await hooks.agent_before_settle({outcome:'completed'});assert.match(continuation.entries[0].content,/Start immediately/);
+});

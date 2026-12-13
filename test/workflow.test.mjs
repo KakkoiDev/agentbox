@@ -84,3 +84,43 @@ test('an answered briefing question still requires reviewing the actual reply be
  await manager.run({action:'brief',intent:'Read-only browser',user_flow:'Navigate and preview in place',success:'Read-only preview works',questions:[]});
  assert.equal(manager.status().needsBrief,false);
 });
+
+test('roadmap precedes preparation, every todo has a task, and real red/green cycles advance in order',async()=>{
+ const {manager,work,stateFile}=fixture({requireRoadmap:true,requireBrief:true});
+ assert.equal(manager.status().phase,'roadmap');
+ await assert.rejects(manager.run({action:'brief',intent:'42',user_flow:'import',success:'42',questions:[]}),/Start with plan roadmap/);
+ await manager.run({action:'roadmap',intent:'Provide a tested answer and docs',items:['Add answer','Document answer']});
+ assert.match(readFileSync(join(work,'.agentbox/plan/ROADMAP.md'),'utf8'),/Add answer — task not prepared/);
+ assert.equal(manager.status().phase,'brief');assert.equal(manager.status().active,null);
+ await manager.run({action:'brief',intent:'Return 42',user_flow:'Import answer',success:'42 and usage documented',questions:[]});
+ assert.equal(manager.status().phase,'prepare');
+ const codeTask={...task,test_files:['tests/']},docsTask={title:'Document answer',kind:'docs',files:['README.md'],done_when:'Describe 42',checks:[{argv:[process.execPath,'-e',"if(!require('fs').readFileSync('README.md','utf8').includes('42'))process.exit(1)"]}]};
+ await assert.rejects(manager.run({action:'prepare',intent:'42',tasks:[codeTask]}),/one task per roadmap/);
+ await assert.rejects(manager.run({action:'prepare',intent:'42',tasks:[task,docsTask]}),/test_files/);
+ await manager.run({action:'prepare',intent:'42',tasks:[codeTask,docsTask]});
+ assert.equal(manager.status().phase,'red');assert.match(manager.status().nextAction,/Start immediately/);
+ code(work);await assert.rejects(manager.run({action:'verify'}),/plan red first/);
+ await assert.rejects(manager.run({action:'red'}),/Red requires/,'passing tests are not red');
+ code(work,0);await manager.run({action:'red'});assert.equal(manager.status().phase,'implement');
+ const resumed=createWorkflow({work,stateFile,requireRoadmap:true,requireBrief:true,runCheck:(argv,signal)=>runProcess(argv[0],argv.slice(1),work,{signal})});
+ assert.equal(resumed.status().phase,'implement','red evidence survives restart');
+ code(work);await resumed.run({action:'verify'});assert.equal(resumed.status().active,'002');
+ writeFileSync(join(work,'README.md'),'42');await resumed.run({action:'verify'});assert.equal(resumed.status().phase,'complete');
+ assert.match(readFileSync(join(work,'.agentbox/plan/ROADMAP.md'),'utf8'),/\[x\].*002/);
+});
+test('red rejects infrastructure failures, detects source mutation and green rejects changed tests',async()=>{
+ const {manager,work}=fixture({requireRoadmap:true});
+ await manager.run({action:'roadmap',intent:'42',items:[task.title]});
+ await manager.run({action:'prepare',intent:'42',tasks:[{...task,test_files:['tests/']}]});
+ code(work,0);writeFileSync(join(work,'tests/answer.test.mjs'),"import './missing.mjs';");
+ await assert.rejects(manager.run({action:'red'}),/Red requires/);
+ code(work,0);await manager.run({action:'red'});
+ writeFileSync(join(work,'tests/answer.test.mjs'),readFileSync(join(work,'tests/answer.test.mjs'),'utf8')+'\n// changed expectation context');
+ await assert.rejects(manager.run({action:'verify'}),/Tests changed after red/);
+});
+test('online roadmap is immediate; research is required before task preparation, not before the todo list',async()=>{
+ const {manager}=fixture({requireRoadmap:true,online:true});
+ await manager.run({action:'roadmap',intent:'42',items:[task.title]});
+ await assert.rejects(manager.run({action:'prepare',intent:'42',tasks:[{...task,test_files:['tests/']}]}),/web_search/);
+ assert.equal(manager.status().phase,'prepare');
+});
