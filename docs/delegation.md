@@ -144,3 +144,5 @@ slots in their shared model server. Two Majorana slots are configured with
 `OLLAMA_NUM_PARALLEL=2` at startup to serve two Liquid generations concurrently;
 otherwise the agents' requests may queue. More agents do not create more GPU
 bandwidth. See [Majorana capacity measurements](majorana.md).
+
+For persistent parent/child transcripts, correlation fields and capture limits, see [experiment logging](experiment-logging.md).

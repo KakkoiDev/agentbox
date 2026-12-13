@@ -435,7 +435,8 @@ async function run(a) {
       const options=user.delegation??{};
       manager=createDelegator({pkg:PKG,cfg,models:options.models,
         maxConcurrent:options.maxConcurrent??2,maxTasks:options.maxTasks??8,maxSeconds:options.maxSeconds??600,
-        allowResearch:!!a.delegateNet,
+        allowResearch:!!a.delegateNet,childTraceMode:trace?.mode??"off",
+        onRecord:(event,metadata,content)=>trace?.record("delegation_"+event,metadata,content,event!=="output"&&event!=="child_event"),
         openTaskView: options.tmux === true || (options.tmux !== false && !!process.env.TMUX) ? details=>openTmuxTaskView({...details,pkg:PKG,session:options.tmuxSession}) : undefined,
         onEvent:event=>trace?.record("delegation_"+event.type,event,undefined,true)});
       delegation=await serveDelegation(manager,join(tmp,"delegate.sock"));

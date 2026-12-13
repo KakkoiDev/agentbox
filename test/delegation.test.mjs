@@ -5,6 +5,7 @@ import {existsSync,readFileSync,writeFileSync} from "node:fs";
 import {join} from "node:path";
 import {fileURLToPath} from "node:url";
 import {createDelegator,serveDelegation,askDelegation} from "../lib/delegation.mjs";
+import {createTrace} from "../lib/trace.mjs";
 import {tempDir} from "./temp-dir.mjs";
 
 const cfg={providers:{ollama:{baseUrl:"http://127.0.0.1:11434/v1",api:"openai-completions",apiKey:"ollama",models:[{id:"lfm2.5:8b-a1b-card"}]}}};
@@ -22,6 +23,10 @@ else if(mode==='fifo'){execFileSync('mkfifo',['result.md']);}
 else if(mode==='unicode'){writeFileSync('result.md','日本語'.repeat(3000));}
 else if(mode==='flood'){process.stdout.write('x'.repeat(3*1024*1024));setInterval(()=>{},1000);}
 else if(mode==='history'){
+  if(process.env.AGENTBOX_TRACE==='full'){
+    const dir=process.env.AGENTBOX_HOME+'/traces/fake-child';mkdirSync(dir,{recursive:true});
+    writeFileSync(dir+'/pi.jsonl',JSON.stringify({schema:1,event:'tool_call',run_id:'child-id',source:'pi',seq:1,metadata:{tool:'bash'},content:{command:'echo 31',apiKey:'FAKE-KEY-MUST-REDACT'}})+String.fromCharCode(10));
+  }
   const dir=process.env.AGENTBOX_HOME+'/pi/sessions';mkdirSync(dir,{recursive:true});
   writeFileSync(dir+'/session.jsonl',[
     JSON.stringify({message:{role:'assistant',content:[{type:'toolCall',name:'bash',arguments:{command:'echo 0 > result.md'}}]}}),
@@ -164,4 +169,20 @@ test("task views close with their child and a failed view cannot prevent file de
     assert.equal((await headless.manager.run({task:"success",inputs:[{path:"input.txt",content:"ok"}]})).status,"completed");
     assert.ok(events.some(e=>e.type==="view_error"&&e.message==="no tmux session"));
   }finally{await headless.manager.close();}
+});
+test("child events and outputs remain in the parent recording after disposable state is removed",async()=>{
+  const events=[],trace=createTrace({root:tempDir("ab-child-recorded-")});
+  const {manager,launched}=fixture({childTraceMode:"full",onRecord:(event,metadata,content)=>{events.push({event,metadata,content});trace.record(event,metadata,content);}});
+  try {
+    const result=await manager.run({task:"history"});
+    assert.equal(result.status,"completed");assert.equal(launched[0].env.AGENTBOX_TRACE,"full");
+    assert.equal(existsSync(launched[0].cwd),false);
+    assert.ok(events.some(e=>e.event==="assignment"&&e.content.task==="history"));
+    assert.ok(events.some(e=>e.event==="output"&&e.content.text.includes("Verified result")));
+    assert.ok(events.some(e=>e.event==="artifacts"&&e.content.artifacts[0].content==="0"));
+    assert.ok(events.some(e=>e.event==="capture_end"&&e.metadata.records===1));
+    assert.ok(events.some(e=>e.event==="child_event"&&e.metadata.child_event==="tool_call"));
+    trace.close();const stored=readFileSync(trace.path,"utf8");
+    assert.match(stored,/echo 31/);assert.doesNotMatch(stored,/FAKE-KEY-MUST-REDACT/);
+  }finally{await manager.close();}
 });
