@@ -16,3 +16,17 @@ test('active scope and publisher gates remain enforced; verified tasks can settl
  assert.equal((await hooks.tool_call({toolName:'bash',input:{command:'git push'}})).block,true);
  state.active=null;assert.equal(await hooks.agent_before_settle({outcome:'completed'}),undefined);
 });
+test('discovery permits ordinary compound reads but repeated echo calls abort the turn',async()=>{
+ const {hooks}=harness({tasks:[],active:null});let aborted=0;const ctx={abort:()=>aborted++,ui:{notify:()=>{}}};
+ assert.equal(await hooks.tool_call({toolName:'bash',input:{command:'pwd && ls -la; echo "---"; cat README.md 2>/dev/null | head -5'}},ctx),undefined);
+ for(let i=0;i<3;i++)assert.equal(await hooks.tool_call({toolName:'bash',input:{command:'echo hi'}},ctx),undefined);
+ assert.equal((await hooks.tool_call({toolName:'bash',input:{command:'echo hi'}},ctx)).block,true);assert.equal(aborted,1);
+ assert.equal(await hooks.agent_before_settle({outcome:'completed'}),undefined);
+ hooks.before_provider_request({},ctx);assert.equal(aborted,2);
+ hooks.input();assert.equal(await hooks.tool_call({toolName:'bash',input:{command:'echo hi'}},ctx),undefined);
+});
+test('varied blocked commands also have a finite budget',async()=>{
+ const {hooks}=harness({tasks:[],active:null});let aborted=0;
+ for(let i=0;i<6;i++)assert.equal((await hooks.tool_call({toolName:'write',input:{path:`file${i}`}}, {abort:()=>aborted++})).block,true);
+ assert.equal(aborted,1);
+});
