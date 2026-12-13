@@ -94,7 +94,7 @@ test('roadmap precedes preparation, every todo has a task, and real red/green cy
  assert.equal(manager.status().phase,'brief');assert.equal(manager.status().active,null);
  await manager.run({action:'brief',intent:'Return 42',user_flow:'Import answer',success:'42 and usage documented',questions:[]});
  assert.equal(manager.status().phase,'prepare');
- const codeTask={...task,test_files:['tests/']},docsTask={title:'Document answer',kind:'docs',files:['README.md'],done_when:'Describe 42',checks:[{argv:[process.execPath,'-e',"if(!require('fs').readFileSync('README.md','utf8').includes('42'))process.exit(1)"]}]};
+ const codeTask={...task,test_files:['tests/answer.test.mjs']},docsTask={title:'Document answer',kind:'docs',files:['README.md'],done_when:'Describe 42',checks:[{argv:[process.execPath,'-e',"if(!require('fs').readFileSync('README.md','utf8').includes('42'))process.exit(1)"]}]};
  await assert.rejects(manager.run({action:'prepare',intent:'42',tasks:[codeTask]}),/one task per roadmap/);
  await assert.rejects(manager.run({action:'prepare',intent:'42',tasks:[task,docsTask]}),/test_files/);
  await manager.run({action:'prepare',intent:'42',tasks:[codeTask,docsTask]});
@@ -113,7 +113,7 @@ test('roadmap precedes preparation, every todo has a task, and real red/green cy
 test('red rejects infrastructure failures, detects source mutation and green rejects changed tests',async()=>{
  const {manager,work}=fixture({requireRoadmap:true});
  await manager.run({action:'roadmap',intent:'42',items:[task.title]});
- await manager.run({action:'prepare',intent:'42',tasks:[{...task,test_files:['tests/']}]});
+ await manager.run({action:'prepare',intent:'42',tasks:[{...task,test_files:['tests/answer.test.mjs']}]});
  code(work,0);writeFileSync(join(work,'tests/answer.test.mjs'),"import './missing.mjs';");
  await assert.rejects(manager.run({action:'red'}),/Red requires/);
  code(work,0);await manager.run({action:'red'});
@@ -123,16 +123,16 @@ test('red rejects infrastructure failures, detects source mutation and green rej
 test('online roadmap is immediate; research is required before task preparation, not before the todo list',async()=>{
  const {manager}=fixture({requireRoadmap:true,online:true});
  await manager.run({action:'roadmap',intent:'42',items:[task.title]});
- await assert.rejects(manager.run({action:'prepare',intent:'42',tasks:[{...task,test_files:['tests/']}]}),/web_search/);
+ await assert.rejects(manager.run({action:'prepare',intent:'42',tasks:[{...task,test_files:['tests/answer.test.mjs']}]}),/web_search/);
  assert.equal(manager.status().phase,'prepare');
 });
 
 test('eight discovery calls without implementation force editing and restarts/status/revisions cannot refresh the budget',async()=>{
- const {manager,work,stateFile}=fixture({requireRoadmap:true});await manager.run({action:'roadmap',intent:'42',items:[task.title]});await manager.run({action:'prepare',intent:'42',tasks:[{...task,test_files:['tests/']}]});
+ const {manager,work,stateFile}=fixture({requireRoadmap:true});await manager.run({action:'roadmap',intent:'42',items:[task.title]});await manager.run({action:'prepare',intent:'42',tasks:[{...task,test_files:['tests/answer.test.mjs']}]});
  for(let i=0;i<8;i++)await manager.run({action:'progress',discovery:true});
  assert.equal(manager.status().forceEdit,true);assert.equal(manager.status().executionProgress.calls,8);assert.equal(manager.status().executionProgress.fingerprint,undefined,'source hashes stay in host state');
  await manager.run({action:'status'});assert.equal(manager.status().forceEdit,true);
- await manager.run({action:'revise',intent:'42',tasks:[{...task,test_files:['tests/']}]});assert.equal(manager.status().forceEdit,true);
+ await manager.run({action:'revise',intent:'42',tasks:[{...task,test_files:['tests/answer.test.mjs']}]});assert.equal(manager.status().forceEdit,true);
  const resumed=createWorkflow({work,stateFile,requireRoadmap:true});await resumed.run({action:'reconcile',request_id:resumed.status().review.request_id,decision:'continue',summary:'Same task; resume implementation.'});assert.equal(resumed.status().forceEdit,true);
  writeFileSync(join(work,'unrelated.txt'),'not implementation');await resumed.run({action:'progress',discovery:false});assert.equal(resumed.status().forceEdit,true);
  code(work,0);await resumed.run({action:'progress',discovery:false});assert.equal(resumed.status().forceEdit,false);assert.equal(resumed.status().executionProgress.calls,0);

@@ -71,3 +71,10 @@ test('a new user request interrupts obsolete verification and is retained instea
  await manager.run({action:'request',text:'Stop the old scope and add new behavior',userInput:true});await rejected;
  assert.equal(published,false);assert.equal(manager.status().needsReview,true);assert.match(manager.status().review.request,/new behavior/);assert.equal(manager.status().tasks[0].status,'pending');
 });
+
+test('review IDs are short monotonic tokens that local models can copy without dropping UUID characters',async()=>{
+ const {manager}=fixture();await prepare(manager,[spec('First','first.md')]);
+ await manager.run({action:'request',text:'Continue',userInput:true});const first=manager.status().review.request_id;assert.match(first,/^r\d+$/);
+ await manager.run({action:'request',text:'Add another requirement',userInput:true});const next=manager.status().review.request_id;assert.equal(Number(next.slice(1)),Number(first.slice(1))+1);
+ await assert.rejects(manager.run({action:'reconcile',request_id:first,decision:'continue',summary:'Old input'}),/Stale/);
+});

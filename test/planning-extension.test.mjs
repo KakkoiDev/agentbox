@@ -84,7 +84,7 @@ test('varied bash/library discovery hits a finite budget; write/edit stay availa
  const hooks={},tools=[],state={tasks:[{id:'001',files:['app/']}],active:'001',forceEdit:false,nextAction:'Write the test now'};let active=['bash','read','write','edit','web_search','plan'],calls=0;
  installPlanning({on:(n,f)=>hooks[n]=f,registerTool:t=>tools.push(t),getActiveTools:()=>active,setActiveTools:n=>{active=n;}},{env:{AGENTBOX_PLAN_SOCKET:'fake'},cwd:'/project',ask:async req=>{if(req.action==='progress'&&req.discovery)state.forceEdit=++calls>=8;return {ok:true,result:state};}});
  for(let i=0;i<8;i++)assert.equal(await hooks.tool_call({toolName:'read',input:{path:`/project/file${i}`}}),undefined);
- assert.deepEqual(active,['write','edit','plan']);
+ assert.deepEqual(active,['write','edit']);
  assert.equal((await hooks.tool_call({toolName:'bash',input:{command:'cat more.py'}})).block,true);
  assert.equal(await hooks.tool_call({toolName:'write',input:{path:'/project/app/test.py'}}),undefined);
  state.forceEdit=false;await hooks.tool_result({toolName:'write',content:[]});assert.deepEqual(active,['bash','read','write','edit','web_search','plan']);
@@ -96,5 +96,15 @@ test('request reconciliation cannot evade the progress guard by inspecting befor
  await hooks.before_agent_start({prompt:'Continue',systemPrompt:''});assert.deepEqual(active,['web_search','web_fetch','plan']);
  assert.equal((await hooks.tool_call({toolName:'bash',input:{command:'cat framework.py'}})).block,true);
  assert.equal((await hooks.tool_call({toolName:'read',input:{path:'framework.py'}})).block,true);
- state.needsReview=false;state.forceEdit=true;await hooks.before_agent_start({systemPrompt:''});assert.deepEqual(active,['write','edit','plan']);
+ state.needsReview=false;state.forceEdit=true;await hooks.before_agent_start({systemPrompt:''});assert.deepEqual(active,['write','edit']);
+});
+
+test('exhausted tasks expose a path-free test writer, reject placeholders and reject arbitrary stale writes',async()=>{
+ const hooks={},tools=[],state={forceEdit:true,tasks:[{id:'001',files:['tests/test_tui.py'],test_files:['tests/test_tui.py']}],active:'001'};let active=['bash','read','write','edit','plan'],written;
+ installPlanning({on:(n,f)=>hooks[n]=f,registerTool:t=>tools.push(t),getActiveTools:()=>active,setActiveTools:n=>{active=n;}},{cwd:'/project',env:{AGENTBOX_PLAN_SOCKET:'fake'},write:{execute:async(_id,params)=>{written=params;return {content:[{type:'text',text:'written'}]};}},ask:async()=>({ok:true,result:state})});
+ await hooks.before_agent_start({systemPrompt:''});assert.deepEqual(active,['write_task_test']);
+ assert.equal((await hooks.tool_call({toolName:'write',input:{path:'/project/tests/test_tui.py',content:'x'}})).block,true);
+ const writer=tools.find(t=>t.name==='write_task_test');const bad=await writer.execute('t',{content:'x'});assert.equal(bad.isError,true);assert.equal(written,undefined);
+ const content='def test_directory_contents(tmp_path):\n    expected = ["example.txt"]\n    assert sorted(expected) == ["example.txt"]\n';
+ await writer.execute('t',{content});assert.equal(written.path,'/project/tests/test_tui.py');assert.equal(written.content,content);
 });
