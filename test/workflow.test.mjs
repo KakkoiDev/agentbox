@@ -126,3 +126,14 @@ test('online roadmap is immediate; research is required before task preparation,
  await assert.rejects(manager.run({action:'prepare',intent:'42',tasks:[{...task,test_files:['tests/']}]}),/web_search/);
  assert.equal(manager.status().phase,'prepare');
 });
+
+test('eight discovery calls without implementation force editing and restarts/status/revisions cannot refresh the budget',async()=>{
+ const {manager,work,stateFile}=fixture({requireRoadmap:true});await manager.run({action:'roadmap',intent:'42',items:[task.title]});await manager.run({action:'prepare',intent:'42',tasks:[{...task,test_files:['tests/']}]});
+ for(let i=0;i<8;i++)await manager.run({action:'progress',discovery:true});
+ assert.equal(manager.status().forceEdit,true);assert.equal(manager.status().executionProgress.calls,8);assert.equal(manager.status().executionProgress.fingerprint,undefined,'source hashes stay in host state');
+ await manager.run({action:'status'});assert.equal(manager.status().forceEdit,true);
+ await manager.run({action:'revise',intent:'42',tasks:[{...task,test_files:['tests/']}]});assert.equal(manager.status().forceEdit,true);
+ const resumed=createWorkflow({work,stateFile,requireRoadmap:true});await resumed.run({action:'reconcile',request_id:resumed.status().review.request_id,decision:'continue',summary:'Same task; resume implementation.'});assert.equal(resumed.status().forceEdit,true);
+ writeFileSync(join(work,'unrelated.txt'),'not implementation');await resumed.run({action:'progress',discovery:false});assert.equal(resumed.status().forceEdit,true);
+ code(work,0);await resumed.run({action:'progress',discovery:false});assert.equal(resumed.status().forceEdit,false);assert.equal(resumed.status().executionProgress.calls,0);
+});

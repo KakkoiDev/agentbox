@@ -79,3 +79,13 @@ test('real mid-turn input immediately requests review and routes shell execution
  assert.equal(calls.filter(c=>c.action==='request'&&c.userInput).length,1,'same input is not recorded twice at turn start');
  state.active=null;assert.equal((await hooks.agent_before_settle({outcome:'completed'})).continue,true,'completed old roadmap cannot suppress pending request review');
 });
+
+test('varied bash/library discovery hits a finite budget; write/edit stay available and restore tools after progress',async()=>{
+ const hooks={},tools=[],state={tasks:[{id:'001',files:['app/']}],active:'001',forceEdit:false,nextAction:'Write the test now'};let active=['bash','read','write','edit','web_search','plan'],calls=0;
+ installPlanning({on:(n,f)=>hooks[n]=f,registerTool:t=>tools.push(t),getActiveTools:()=>active,setActiveTools:n=>{active=n;}},{env:{AGENTBOX_PLAN_SOCKET:'fake'},cwd:'/project',ask:async req=>{if(req.action==='progress'&&req.discovery)state.forceEdit=++calls>=8;return {ok:true,result:state};}});
+ for(let i=0;i<8;i++)assert.equal(await hooks.tool_call({toolName:'read',input:{path:`/project/file${i}`}}),undefined);
+ assert.deepEqual(active,['write','edit','plan']);
+ assert.equal((await hooks.tool_call({toolName:'bash',input:{command:'cat more.py'}})).block,true);
+ assert.equal(await hooks.tool_call({toolName:'write',input:{path:'/project/app/test.py'}}),undefined);
+ state.forceEdit=false;await hooks.tool_result({toolName:'write',content:[]});assert.deepEqual(active,['bash','read','write','edit','web_search','plan']);
+});
