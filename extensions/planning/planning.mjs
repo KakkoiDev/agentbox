@@ -4,6 +4,7 @@ const READ=new Set(["read","view_file","find_text","grep","find","ls","web_searc
 export function installPlanning(pi,{env=process.env,cwd=process.cwd(),bash,write,ask=(request,signal)=>askDelegation(env.AGENTBOX_PLAN_SOCKET,{...request,seconds:900},signal)}={}) {
  if(!env.AGENTBOX_PLAN_SOCKET)return;
  let state,continuations=0,lastCall="",repeats=0,denials=0,halted=false,pendingUserInput=false,recordedInput,implementationTools,closed=false,lastLoadout,implementing=false,planningCalls=0,lastFailure="",visibleTools,revisionRequired=false;
+ const reviewResearchCalls=new Set();
  const lifetime=new AbortController();
  const stale=e=>String(e?.message??e).startsWith("This extension ctx is stale after session replacement or reload.");
  const close=()=>{closed=true;lifetime.abort();};
@@ -28,7 +29,7 @@ export function installPlanning(pi,{env=process.env,cwd=process.cwd(),bash,write
   if(closed||!pi.getActiveTools||!pi.setActiveTools)return;
   try{
    implementationTools??=[...new Set([...pi.getActiveTools(),"plan",...(write?["write_task_test"]:[])])];
-   const desired=state.needsReview?implementationTools.filter(name=>name==="plan"||state.online&&["web_search","web_fetch"].includes(name)):
+   const desired=state.needsReview?implementationTools.filter(name=>name==="plan"||state.online&&!state.reviewResearch?.ready&&!state.reviewResearch?.exhausted&&["web_search","web_fetch"].includes(name)):
     state.needsRoadmap||state.needsBrief?["plan"]:
     revisionRequired?["task_replan",...((state.executionProgress?.contextReads??0)<2?["task_context"]:[])]:
     implementing?[...implementationTools.filter(name=>name!=="plan"&&name!=="task_check"&&name!=="task_context"&&name!=="task_replan"&&(!state.forceEdit||!READ.has(name)&&!["bash","agent_task"].includes(name))),"task_check",...(state.forceEdit&&(state.executionProgress?.contextReads??0)<2?["task_context"]:[])]:implementationTools.filter(name=>!["task_check","task_context","task_replan"].includes(name));
@@ -171,6 +172,10 @@ export function installPlanning(pi,{env=process.env,cwd=process.cwd(),bash,write
   try{
    await request({action:"progress",discovery:false});
    if(state.needsReview&&(READ.has(event.toolName)||event.toolName==="bash"||event.toolName==="agent_task")&&!["web_search","web_fetch"].includes(event.toolName))return {block:true,reason:"Use plan reconcile now; local inspection is paused until the existing specs and latest request are reconciled."};
+   if(state.needsReview&&["web_search","web_fetch"].includes(event.toolName)){
+    try{await request({action:"review_research",tool:event.toolName,input:event.input});reviewResearchCalls.add(event.toolCallId??JSON.stringify([event.toolName,event.input]));return;}
+    catch(e){return deny(ctx,e.message);}
+   }
    if(READ.has(event.toolName)||event.toolName==="bash"||event.toolName==="agent_task"){
     if(state.forceEdit)return deny(ctx,"Discovery is exhausted. Use task_context for current scoped files, then edit/write or task_check. Do not repeat read/bash/research calls.");
     await request({action:"progress",discovery:true});
@@ -200,8 +205,10 @@ export function installPlanning(pi,{env=process.env,cwd=process.cwd(),bash,write
    if(state?.forceEdit&&(READ.has(e.toolName)||e.toolName==="bash"))return {content:[...(e.content??[]),{type:"text",text:state.nextAction}]};
    return;
   }
+  if(state.needsReview){const signature=e.toolCallId??JSON.stringify([e.toolName,e.input]);if(!reviewResearchCalls.delete(signature))return;}
   const result=JSON.stringify(e.content??[]),ok=!e.isError&&!/web_(?:search|fetch) (?:failed|unavailable)|web_fetch:.*answered [45]\d\d|web tools need|refused:/i.test(result);
   await request({action:"research",tool:e.toolName,input:e.input,ok,result});
+  if(state.needsReview&&(state.reviewResearch?.ready||state.reviewResearch?.exhausted))return {content:[...(e.content??[]),{type:"text",text:"Review research is now paused. Use plan reconcile with request_id "+state.review.request_id+"; updates replaces existing task IDs, tasks appends NEW work only. Recorded evidence: "+JSON.stringify(state.research)}]};
  });
  on("agent_before_settle",async event=>{
   if(halted)return {continue:false,entries:event.entries??[]};

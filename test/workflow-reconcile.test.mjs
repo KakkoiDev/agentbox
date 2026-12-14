@@ -121,3 +121,10 @@ test('explicit reviewed task update repairs an exhausted specification blocker w
  const fresh=make();await reconcile(fresh,{decision:'continue'});assert.equal(fresh.status().executionProgress.blocker,null);
  await fresh.run({action:'verify'});assert.equal(fresh.status().active,'002');
 });
+
+test('reconciliation rejects an existing task passed as a new addition instead of adopting a new baseline',async()=>{
+ const {manager,work}=fixture();await prepare(manager,[spec('First','first.md')]);writeFileSync(join(work,'first.md'),'in progress');
+ await manager.run({action:'request',text:'Repair the existing first task',userInput:true});
+ await assert.rejects(reconcile(manager,{decision:'update',intent:'Repair first',tasks:[{...spec('First','first.md'),id:'001'}]}),/updates/);
+ assert.equal(manager.status().tasks.length,1);assert.equal(manager.status().needsReview,true);
+});
