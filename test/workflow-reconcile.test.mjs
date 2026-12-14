@@ -104,3 +104,20 @@ test('invalid blocked-task revisions are bounded and cannot erase changes or byp
  const fresh=make();await assert.rejects(fresh.run({action:'task_revise',task:spec('First','first.md')}),/No verified/);await reconcile(fresh,{decision:'continue'});
  await assert.rejects(fresh.run({action:'task_revise',task:spec('First','first.md')}),/allowance exhausted/);assert.equal(fresh.status().tasks[0].title,'First');assert.equal(fresh.status().active,'001');
 });
+
+
+test('explicit reviewed task update repairs an exhausted specification blocker without refreshing budgets',async()=>{
+ const {manager,work,make}=fixture();await prepare(manager,[spec('First','first.md'),spec('Second','second.md')]);
+ writeFileSync(join(work,'first.md'),'First');writeFileSync(join(work,'scratch.txt'),'scratch');
+ await assert.rejects(manager.run({action:'verify'}),/Changes outside/);
+ for(let i=0;i<3;i++)await assert.rejects(manager.run({action:'task_revise',task:spec('Replacement','other.md')}),/orphan/);
+ const prior=manager.status().executionProgress;
+ await manager.run({action:'request',userInput:true,text:'Repair the scope of First and preserve the rest.'});
+ await reconcile(manager,{decision:'update',intent:'Repair scope',updates:[{id:'001',...spec('First','first.md'),files:['first.md','scratch.txt']}]});
+ assert.equal(manager.status().executionProgress.blocker,null);
+ assert.equal(manager.status().executionProgress.revisionAttempts,3);
+ assert.equal(manager.status().executionProgress.calls,prior.calls);
+ await manager.run({action:'progress',discovery:false});assert.equal(manager.status().executionProgress.revisionAttempts,3,'scope expansion must not simulate implementation');
+ const fresh=make();await reconcile(fresh,{decision:'continue'});assert.equal(fresh.status().executionProgress.blocker,null);
+ await fresh.run({action:'verify'});assert.equal(fresh.status().active,'002');
+});
