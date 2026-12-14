@@ -1,0 +1,13 @@
+# Local Agentbox maintenance checks
+
+The owner requested autonomous checks and repairs every 20 minutes. The Mac LaunchAgent `com.kakkoidev.agentbox-supervisor` runs `bin/agentbox-supervisor.py` with a 1,200-second interval while the Mac is awake. macOS can delay or coalesce timers during sleep. This is a local scheduler, not a hosted ChatGPT automation. It uses the installed Codex CLI and its configured default model/authentication; changing that CLI configuration affects future checks.
+
+The maintenance checkout is `~/Code/agentbox-maintenance`, separate from the custom `~/Code/agentbox-main` launcher and the unrelated firstmate-feature-factory checkout. The prompt in `docs/supervisor-prompt.md` directs checks to inspect actual Nav progress, repair reproduced harness defects, test and document changes, selectively install with backups, and commit/push authorized fixes. It forbids writing Nav's feature implementation, deleting user files or endlessly restarting an unchanged failure. Healthy/no-work checks should return quickly.
+
+Each invocation holds an exclusive lock, so another invocation skips. An 18-minute deadline terminates the entire Codex process group before the next scheduled interval. Failures and timeouts are retained rather than counted as successful checks. A run may leave an unfinished patch at timeout; the next check must inspect it without resetting user changes. No second monitor should edit that maintenance checkout concurrently.
+
+Private logs, the latest status and cross-run notes live under `~/.local/share/agentbox/supervisor/`. Each run has `events.jsonl`, `stderr.log`, `report.md` when Codex finishes, and `result.json`; `last-run.json` points to the newest invocation. These are separate from Agentbox's model and child-launch traces. The user can inspect the final reports to distinguish a healthy run, a repair, a blocked check and a timeout.
+
+Inspect the schedule with `launchctl print gui/$(id -u)/com.kakkoidev.agentbox-supervisor`. Pause it with `launchctl bootout gui/$(id -u) ~/Library/LaunchAgents/com.kakkoidev.agentbox-supervisor.plist`. Resume with `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.kakkoidev.agentbox-supervisor.plist`. The LaunchAgent does not run immediately on loading; its first normal check occurs at the interval. Manual execution uses the same overlap lock.
+
+Validation covers private report/event logs, successful status recording, timeout handling and overlapping-check rejection. A read-only installed Codex smoke invocation returned MONITOR_READY. These tests do not promise availability when the Mac is asleep, credentials expire or the configured model service is unavailable.

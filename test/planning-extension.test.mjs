@@ -1,6 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {installPlanning} from '../extensions/planning/planning.mjs';
+async function visible(hooks,active){const payload={tools:active.map(name=>({type:'function',function:{name}}))};return ((await hooks.before_provider_request({payload}))??payload).tools.map(t=>t.function.name);}
 function harness(state){const hooks={},tools=[],calls=[];installPlanning({on:(n,f)=>hooks[n]=f,registerTool:t=>tools.push(t)},{env:{AGENTBOX_PLAN_SOCKET:'fake'},cwd:'/project',bash:{name:'bash',description:'shell',parameters:{type:'object'},execute:async()=>({content:[{type:'text',text:'active execution'}]})},ask:async req=>{calls.push(req);return {ok:true,result:req.action==='inspect'?{code:0,out:'inspection output',err:''}:state};}});return {hooks,tools,calls};}
 test('planning blocks implementation before a roadmap and requests a plan before settling',async()=>{
  const {hooks,tools}=harness({tasks:[],active:null});assert.ok(tools.some(t=>t.name==='plan'));
@@ -53,17 +54,17 @@ test('waiting for clarification pauses active edits and shell writes and defeats
 test('initial briefing narrows the tool loadout, then restores implementation tools including plan',async()=>{
  const hooks={},state={tasks:[],active:null,needsBrief:true};let active=['bash','read','write'];
  installPlanning({on:(n,f)=>hooks[n]=f,registerTool:()=>{},getActiveTools:()=>active,setActiveTools:n=>{active=n;}},{env:{AGENTBOX_PLAN_SOCKET:'fake'},ask:async()=>({ok:true,result:state})});
- await hooks.before_agent_start({prompt:'Build a browser',systemPrompt:''});assert.deepEqual(active,['plan']);
- state.needsBrief=false;await hooks.before_agent_start({prompt:'Requirements are explicit',systemPrompt:''});assert.deepEqual(active,['bash','read','write','plan']);
+ await hooks.before_agent_start({prompt:'Build a browser',systemPrompt:''});assert.deepEqual(await visible(hooks,active),['plan']);
+ state.needsBrief=false;await hooks.before_agent_start({prompt:'Requirements are explicit',systemPrompt:''});assert.deepEqual(await visible(hooks,active),['bash','read','write','plan']);
 });
 
 test('roadmap phase exposes only plan and prepared tasks continue directly into red',async()=>{
  const hooks={},tools=[],state={needsRoadmap:true,needsBrief:false,tasks:[],active:null,phase:'roadmap',nextAction:'Create the todo list'};let active=['bash','read','write'];
  installPlanning({on:(n,f)=>hooks[n]=f,registerTool:t=>tools.push(t),getActiveTools:()=>active,setActiveTools:n=>{active=n;}},{env:{AGENTBOX_PLAN_SOCKET:'fake'},ask:async()=>({ok:true,result:state})});
- await hooks.before_agent_start({prompt:'Build',systemPrompt:''});assert.deepEqual(active,['plan']);
+ await hooks.before_agent_start({prompt:'Build',systemPrompt:''});assert.deepEqual(await visible(hooks,active),['plan']);
  state.needsRoadmap=false;state.phase='red';state.active='001';state.tasks=[{id:'001',files:['src/','tests/']}];state.nextAction='Start immediately: write a failing test and call plan red';
  const r=await tools.find(t=>t.name==='plan').execute('p',{action:'prepare'});assert.match(r.content[0].text,/NEXT: Start immediately/);
- assert.deepEqual(active,['bash','read','write','plan']);
+ assert.deepEqual(await visible(hooks,active),['bash','read','write','plan']);
  const continuation=await hooks.agent_before_settle({outcome:'completed'});assert.match(continuation.entries[0].content,/Start immediately/);
 });
 
@@ -83,25 +84,25 @@ test('discovery progress is tracked without starving the tools needed for implem
  const hooks={},tools=[],state={tasks:[{id:'001',files:['app/']}],active:'001',forceEdit:false,nextAction:'Write the test now'};let active=['bash','read','write','edit','web_search','plan'],calls=0;
  installPlanning({on:(n,f)=>hooks[n]=f,registerTool:t=>tools.push(t),getActiveTools:()=>active,setActiveTools:n=>{active=n;}},{env:{AGENTBOX_PLAN_SOCKET:'fake'},cwd:'/project',ask:async req=>{if(req.action==='progress'&&req.discovery)state.forceEdit=++calls>=8;return {ok:true,result:state};}});
  for(let i=0;i<8;i++)assert.equal(await hooks.tool_call({toolName:'read',input:{path:`/project/file${i}`}}),undefined);
- assert.ok(active.includes('read'));assert.ok(active.includes('bash'));assert.ok(active.includes('plan'));
- assert.equal(await hooks.tool_call({toolName:'bash',input:{command:'cat more.py'}}),undefined);
+ assert.ok(!(await visible(hooks,active)).includes('read'));assert.ok(!(await visible(hooks,active)).includes('bash'));assert.ok((await visible(hooks,active)).includes('task_context'));assert.ok((await visible(hooks,active)).includes('task_check'));
+ assert.equal((await hooks.tool_call({toolName:'bash',input:{command:'cat more.py'}})).block,true);
  assert.equal(await hooks.tool_call({toolName:'write',input:{path:'/project/app/test.py',content:'def test_directory_contents():\n    expected = [1, 2, 3]\n    assert sorted(expected) == [1, 2, 3]\n'}}),undefined);
- state.forceEdit=false;await hooks.tool_result({toolName:'write',content:[]});assert.deepEqual(active,['bash','read','write','edit','web_search','plan']);
+ state.forceEdit=false;await hooks.tool_result({toolName:'write',content:[]});assert.ok((await visible(hooks,active)).includes('read'));assert.ok((await visible(hooks,active)).includes('task_check'));
 });
 
 test('request reconciliation still pauses local inspection until specs are accepted',async()=>{
  const hooks={},state={needsReview:true,online:true,tasks:[],active:null};let active=['bash','read','write','edit','web_search','web_fetch','plan'];
  installPlanning({on:(n,f)=>hooks[n]=f,registerTool:()=>{},getActiveTools:()=>active,setActiveTools:n=>{active=n;}},{env:{AGENTBOX_PLAN_SOCKET:'fake'},ask:async()=>({ok:true,result:state})});
- await hooks.before_agent_start({prompt:'Continue',systemPrompt:''});assert.deepEqual(active,['web_search','web_fetch','plan']);
+ await hooks.before_agent_start({prompt:'Continue',systemPrompt:''});assert.deepEqual(await visible(hooks,active),['web_search','web_fetch','plan']);
  assert.equal((await hooks.tool_call({toolName:'bash',input:{command:'cat framework.py'}})).block,true);
  assert.equal((await hooks.tool_call({toolName:'read',input:{path:'framework.py'}})).block,true);
- state.needsReview=false;state.forceEdit=true;await hooks.before_agent_start({systemPrompt:''});assert.ok(active.includes('read'));assert.ok(active.includes('bash'));assert.ok(active.includes('plan'));
+ state.needsReview=false;state.forceEdit=true;await hooks.before_agent_start({systemPrompt:''});assert.ok((await visible(hooks,active)).includes('read'));assert.ok((await visible(hooks,active)).includes('plan'));
 });
 
 test('exhausted tasks expose a path-free test writer, reject placeholders and reject arbitrary stale writes',async()=>{
  const hooks={},tools=[],state={forceEdit:true,tasks:[{id:'001',files:['tests/test_tui.py'],test_files:['tests/test_tui.py']}],active:'001'};let active=['bash','read','write','edit','plan'],written;
  installPlanning({on:(n,f)=>hooks[n]=f,registerTool:t=>tools.push(t),getActiveTools:()=>active,setActiveTools:n=>{active=n;}},{cwd:'/project',env:{AGENTBOX_PLAN_SOCKET:'fake'},write:{execute:async(_id,params)=>{written=params;return {content:[{type:'text',text:'written'}]};}},ask:async()=>({ok:true,result:state})});
- await hooks.before_agent_start({systemPrompt:''});assert.ok(active.includes('write_task_test'));assert.ok(active.includes('bash'));assert.ok(active.includes('read'));
+ await hooks.before_agent_start({systemPrompt:''});assert.ok((await visible(hooks,active)).includes('write_task_test'));assert.ok((await visible(hooks,active)).includes('task_context'));assert.ok(!(await visible(hooks,active)).includes('read'));
  assert.equal((await hooks.tool_call({toolName:'write',input:{path:'/project/tests/test_tui.py',content:'x'}})).block,true);
  const writer=tools.find(t=>t.name==='write_task_test');const bad=await writer.execute('t',{content:'x'});assert.equal(bad.isError,true);assert.equal(written,undefined);
  const content='def test_directory_contents(tmp_path):\n    expected = ["example.txt"]\n    assert sorted(expected) == ["example.txt"]\n';
@@ -138,13 +139,13 @@ test('recovery permits implementation and real checks without rewriting a test, 
  const state={forceEdit:true,executionProgress:{task:'001',calls:8},tasks:[{id:'001',files:['app.py','test_app.py'],test_files:['test_app.py']}],active:'001'};
  const {hooks}=harness(state);
  await hooks.before_agent_start({systemPrompt:''});
- for(const action of ['status','red','verify','revise'])assert.equal(await hooks.tool_call({toolName:'plan',input:{action}}),undefined);
+ for(const action of ['red','verify'])assert.equal(await hooks.tool_call({toolName:'plan',input:{action}}),undefined);
  assert.equal(await hooks.tool_call({toolName:'edit',input:{path:'app.py',oldText:'return 0',newText:'return 42'}}),undefined);
  assert.equal(await hooks.tool_call({toolName:'write',input:{path:'app.py',content:'def answer():\n    """Return the answer required by the active task acceptance test."""\n    return 42\n'}}),undefined);
  assert.equal((await hooks.tool_call({toolName:'write',input:{path:'app.py',content:'x'}})).block,true);
  assert.equal((await hooks.tool_call({toolName:'edit',input:{path:'app.py',oldText:'return 0',newText:'x'}})).block,true);
  assert.equal((await hooks.tool_call({toolName:'edit',input:{path:'other.py',oldText:'0',newText:'42'}})).block,true);
- assert.equal(await hooks.tool_call({toolName:'bash',input:{command:'cat more.py'}}),undefined);
+ assert.equal((await hooks.tool_call({toolName:'bash',input:{command:'cat more.py'}})).block,true);
 });
 test('observed artifact progress clears old denials instead of aborting a later recovery episode',async()=>{
  const hooks={};let calls=8,aborts=0;
@@ -169,20 +170,31 @@ test('three status polls switch to implementation, a concrete scope blocker rest
  for(let i=0;i<2;i++)assert.equal(await hooks.tool_call({toolName:'plan',input:{action:'status'}}),undefined);
  const switched=await hooks.tool_call({toolName:'plan',input:{action:'status'}},{abort:()=>aborts++});
  assert.equal(switched.block,true);assert.match(switched.reason,/Implementation mode/);assert.equal(aborts,0);
- assert.ok(!active.includes('plan'));for(const t of ['read','bash','write','edit','task_check'])assert.ok(active.includes(t),t);
+ assert.ok(!(await visible(hooks,active)).includes('plan'));for(const t of ['read','bash','write','edit','task_check'])assert.ok((await visible(hooks,active)).includes(t),t);
  assert.equal(await hooks.tool_call({toolName:'bash',input:{command:'cat app.py'}}),undefined);
  const check=tools.find(t=>t.name==='task_check');const blocked=await check.execute('1',{});
- assert.equal(blocked.isError,true);assert.match(blocked.content[0].text,/Returned to planning/);assert.ok(active.includes('plan'));
+ assert.equal(blocked.isError,true);assert.match(blocked.content[0].text,/Returned to planning/);assert.ok((await visible(hooks,active)).includes('plan'));
  // A legitimate scope revision must not be intercepted as another status poll.
  assert.equal(await hooks.tool_call({toolName:'plan',input:{action:'revise'}}),undefined);
  failure='Verification failed or executed no tests; active task remains 001\n1 failed';
- const red=await check.execute('2',{});assert.equal(red.isError,true);assert.match(red.content[0].text,/Remain in implementation/);assert.ok(!active.includes('plan'));
- failure='';const done=await check.execute('3',{});assert.equal(done.isError,undefined);assert.equal(state.active,null);assert.equal(checks,3);assert.ok(active.includes('plan'));
+ const red=await check.execute('2',{});assert.equal(red.isError,true);assert.match(red.content[0].text,/Remain in implementation/);assert.ok(!(await visible(hooks,active)).includes('plan'));
+ failure='';const done=await check.execute('3',{});assert.equal(done.isError,undefined);assert.equal(state.active,null);assert.equal(checks,3);assert.ok((await visible(hooks,active)).includes('plan'));
 });
 test('implementation cannot settle as complete before the harness checks the active task',async()=>{
  const hooks={},tools=[];let active=['bash','write','plan'],checks=0;
  const state={active:'001',tasks:[{id:'001',files:['app.py']}]};
  installPlanning({on:(n,f)=>hooks[n]=f,registerTool:t=>tools.push(t),getActiveTools:()=>active,setActiveTools:n=>active=n},{env:{AGENTBOX_PLAN_SOCKET:'fixture'},ask:async req=>{if(req.action==='verify'){checks++;return {ok:false,error:'Changes outside active task scope: scratch.py'};}return {ok:true,result:state};}});
  await hooks.before_agent_start({systemPrompt:''});for(let i=0;i<3;i++)await hooks.tool_call({toolName:'plan',input:{action:'status'}});
- const settled=await hooks.agent_before_settle({outcome:'completed',entries:[]});assert.equal(checks,1);assert.equal(settled.continue,true);assert.match(settled.entries[0].content,/scratch.py/);assert.ok(active.includes('plan'));assert.equal(state.active,'001');
+ const settled=await hooks.agent_before_settle({outcome:'completed',entries:[]});assert.equal(checks,1);assert.equal(settled.continue,true);assert.match(settled.entries[0].content,/scratch.py/);assert.ok((await visible(hooks,active)).includes('plan'));assert.equal(state.active,'001');
+});
+
+test('advertised schemas are filtered while hidden registered tools still reach guards; forced choices use provider shape',async()=>{
+ const hooks={};let active=['bash','read','write','plan'];
+ installPlanning({on:(n,f)=>hooks[n]=f,registerTool:()=>{},getActiveTools:()=>active,setActiveTools:n=>active=n},{env:{AGENTBOX_PLAN_SOCKET:'fixture'},ask:async()=>({ok:true,result:{forceEdit:true,tasks:[{id:'001',files:['app.py']}],active:'001'}})});
+ await hooks.before_agent_start({systemPrompt:''});assert.ok(active.includes('bash'),'callable registration must survive hiding');
+ const openai=await hooks.before_provider_request({payload:{tools:[{type:'function',function:{name:'bash'}},{type:'function',function:{name:'task_check'}}],tool_choice:{type:'function',function:{name:'bash'}}}});
+ assert.deepEqual(openai.tools.map(t=>t.function.name),['task_check']);assert.equal(openai.tool_choice,'auto');
+ const anthropic=await hooks.before_provider_request({payload:{tools:[{name:'bash'},{name:'task_context'}],tool_choice:{type:'tool',name:'bash'}}});assert.deepEqual(anthropic.tools,[{name:'task_context'}]);assert.deepEqual(anthropic.tool_choice,{type:'auto'});
+ const google=await hooks.before_provider_request({payload:{tools:[{functionDeclarations:[{name:'bash'},{name:'task_check'}]}]}});assert.deepEqual(google.tools,[{functionDeclarations:[{name:'task_check'}]}]);
+ assert.equal((await hooks.tool_call({toolName:'bash',input:{command:'cat vendor.py'}})).block,true);
 });

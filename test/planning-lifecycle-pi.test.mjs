@@ -41,7 +41,7 @@ for(const operation of ['reload','dispose'])test(`real Pi ${operation} retires a
   if(operation==='reload'){
    await session._extensionRunner.emit({type:'before_agent_start',prompt:'',systemPrompt:''});
    assert.equal(calls,2,'replacement extension must remain usable');
-   assert.deepEqual(session.getActiveToolNames(),['plan']);
+   const payload=await session._extensionRunner.emitBeforeProviderRequest({tools:session.getActiveToolNames().map(name=>({type:'function',function:{name}}))});assert.deepEqual(payload.tools.map(t=>t.function.name),['plan']);
   }
  }finally{session.dispose();}
 });
