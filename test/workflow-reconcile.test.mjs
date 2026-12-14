@@ -85,3 +85,22 @@ test('continuation accepts empty optional arrays without interpreting them as a 
  await reconcile(manager,{decision:'continue',items:[],tasks:[],updates:[]});
  assert.equal(manager.status().needsReview,false);assert.equal(manager.status().tasks[0].title,'First');
 });
+
+test('verified scope blocker permits one active-task revision without rewriting completed or other pending history',async()=>{
+ const {manager,work,make}=fixture();await prepare(manager,[spec('First','first.md'),spec('Second','second.md'),spec('Third','third.md')]);
+ writeFileSync(join(work,'first.md'),'First');await manager.run({action:'verify'});
+ writeFileSync(join(work,'second.md'),'Second');writeFileSync(join(work,'scratch.txt'),'owned fixture scratch');
+ await assert.rejects(manager.run({action:'verify'}),/Changes outside/);
+ const before=manager.status().tasks;assert.match(manager.status().executionProgress.blocker,/scratch.txt/);
+ const fresh=make();await reconcile(fresh,{decision:'continue'});assert.match(fresh.status().executionProgress.blocker,/scratch.txt/);
+ await fresh.run({action:'task_revise',task:{...spec('Second','second.md'),files:['second.md','scratch.txt']}});
+ assert.deepEqual(fresh.status().tasks[0],before[0]);assert.deepEqual(fresh.status().tasks[2],before[2]);assert.equal(fresh.status().active,'002');assert.equal(fresh.status().executionProgress.blocker,null);
+ await fresh.run({action:'verify'});assert.equal(fresh.status().active,'003');
+});
+test('invalid blocked-task revisions are bounded and cannot erase changes or bypass review',async()=>{
+ const {manager,work,make}=fixture();await prepare(manager,[spec('First','first.md')]);writeFileSync(join(work,'first.md'),'First');writeFileSync(join(work,'scratch.txt'),'scratch');
+ await assert.rejects(manager.run({action:'verify'}),/Changes outside/);
+ for(let i=0;i<3;i++)await assert.rejects(manager.run({action:'task_revise',task:spec('Replacement','other.md')}),/orphan/);
+ const fresh=make();await assert.rejects(fresh.run({action:'task_revise',task:spec('First','first.md')}),/No verified/);await reconcile(fresh,{decision:'continue'});
+ await assert.rejects(fresh.run({action:'task_revise',task:spec('First','first.md')}),/allowance exhausted/);assert.equal(fresh.status().tasks[0].title,'First');assert.equal(fresh.status().active,'001');
+});

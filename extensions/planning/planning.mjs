@@ -3,7 +3,7 @@ import {resolve,relative} from "node:path";
 const READ=new Set(["read","view_file","find_text","grep","find","ls","web_search","web_fetch","kit_search","kit_card","package_info","code_explain","code_query","code_path","prior_art"]);
 export function installPlanning(pi,{env=process.env,cwd=process.cwd(),bash,write,ask=(request,signal)=>askDelegation(env.AGENTBOX_PLAN_SOCKET,{...request,seconds:900},signal)}={}) {
  if(!env.AGENTBOX_PLAN_SOCKET)return;
- let state,continuations=0,lastCall="",repeats=0,denials=0,halted=false,pendingUserInput=false,recordedInput,implementationTools,closed=false,lastLoadout,implementing=false,planningCalls=0,lastFailure="",visibleTools;
+ let state,continuations=0,lastCall="",repeats=0,denials=0,halted=false,pendingUserInput=false,recordedInput,implementationTools,closed=false,lastLoadout,implementing=false,planningCalls=0,lastFailure="",visibleTools,revisionRequired=false;
  const lifetime=new AbortController();
  const stale=e=>String(e?.message??e).startsWith("This extension ctx is stale after session replacement or reload.");
  const close=()=>{closed=true;lifetime.abort();};
@@ -30,11 +30,12 @@ export function installPlanning(pi,{env=process.env,cwd=process.cwd(),bash,write
    implementationTools??=[...new Set([...pi.getActiveTools(),"plan",...(write?["write_task_test"]:[])])];
    const desired=state.needsReview?implementationTools.filter(name=>name==="plan"||state.online&&["web_search","web_fetch"].includes(name)):
     state.needsRoadmap||state.needsBrief?["plan"]:
-    implementing?[...implementationTools.filter(name=>name!=="plan"&&name!=="task_check"&&name!=="task_context"&&(!state.forceEdit||!READ.has(name)&&!["bash","agent_task"].includes(name))),"task_check",...(state.forceEdit&&(state.executionProgress?.contextReads??0)<2?["task_context"]:[])]:implementationTools.filter(name=>!["task_check","task_context"].includes(name));
+    revisionRequired?["task_replan",...((state.executionProgress?.contextReads??0)<2?["task_context"]:[])]:
+    implementing?[...implementationTools.filter(name=>name!=="plan"&&name!=="task_check"&&name!=="task_context"&&name!=="task_replan"&&(!state.forceEdit||!READ.has(name)&&!["bash","agent_task"].includes(name))),"task_check",...(state.forceEdit&&(state.executionProgress?.contextReads??0)<2?["task_context"]:[])]:implementationTools.filter(name=>!["task_check","task_context","task_replan"].includes(name));
    const key=JSON.stringify(desired);
    if(key!==lastLoadout){
     // Keep callable tools registered so stale calls reach tool_call guards rather than bypassing them as unknown tools.
-    if(lastLoadout===undefined)pi.setActiveTools([...new Set([...implementationTools,"task_check","task_context"])]);
+    if(lastLoadout===undefined)pi.setActiveTools([...new Set([...implementationTools,"task_check","task_context","task_replan"])]);
     visibleTools=desired;lastLoadout=key;
    }
   }catch(e){if(stale(e)){close();throw cancelled();}throw e;}
@@ -47,9 +48,10 @@ export function installPlanning(pi,{env=process.env,cwd=process.cwd(),bash,write
   if(!r.ok)throw Error(r.error||"Planning unavailable");state=r.result;
   if(previousProgress&&(state.executionProgress?.task!==previousProgress.task||state.executionProgress.calls<previousProgress.calls)){denials=0;planningCalls=0;lastFailure="";}
   if(state.needsReview||state.needsRoadmap||state.needsBrief||!state.active)implementing=false;
+  revisionRequired=state.executionProgress?.task===state.active&&!!state.executionProgress?.blocker&&canImplement();
   if(state.forceEdit&&canImplement())implementing=true;
   if(syncTools)loadout();
-  if(["reconcile","roadmap","prepare","propose","revise","red","verify"].includes(params.action)){denials=0;planningCalls=0;}return state;
+  if(["reconcile","roadmap","prepare","propose","revise","red","verify","task_revise"].includes(params.action)){denials=0;planningCalls=0;}return state;
  };
  on("before_provider_request",event=>{
   const payload=event.payload;
@@ -72,27 +74,28 @@ export function installPlanning(pi,{env=process.env,cwd=process.cwd(),bash,write
  const implementationNote=()=>"Implementation mode: stop polling plan status. Use task_context for current scoped files when discovery is exhausted; otherwise use targeted read/bash, then scoped edit/write. Run task_check (action red or verify) for the real checks. Active task: "+JSON.stringify(state.tasks?.find(t=>t.id===state.active))+". Workspace: "+cwd+(lastFailure?". Last check blocker: "+lastFailure:"");
  const enterImplementation=()=>{implementing=true;planningCalls=0;loadout();};
  const checkTask=async(action,signal,ctx)=>{
+  const task=state?.tasks?.find(t=>t.id===state.active);
+  const legacy=action==="red"&&task?.tdd===false?"Legacy acceptance-only task: running declared verification, not recording red evidence.\n":"";
+  if(legacy)action="verify";
   try{
    const result=await request({action},signal);
    lastFailure="";planningCalls=0;
-   return {content:[{type:"text",text:JSON.stringify(result)+"\nNEXT: "+result.nextAction}]};
+   return {content:[{type:"text",text:legacy+JSON.stringify(result)+"\nNEXT: "+result.nextAction}]};
   }catch(e){
    if(closed)throw e;
    lastFailure=e.message;
    // Scope/specification blockers need planning; ordinary failing tests need implementation.
-   if(/Changes outside active task scope|No task artifact changed|Code task checks executed no tests|Tests changed after red|No active task|explicit test|task.*scope/i.test(lastFailure)){
+   if(/Changes outside active task scope|Code task checks executed no tests|explicit test|task.*scope/i.test(lastFailure)){
     implementing=false;
-    if(state.forceEdit){
-     try{await request({action:"recover",reason:lastFailure},signal);}
-     catch(recovery){stop(ctx,recovery.message);return {isError:true,content:[{type:"text",text:lastFailure+"\n"+recovery.message}]};}
-    }
+    // Refresh the verified blocker persisted by the host; no repeated red check can repair scope.
+    await request({action:"status"},signal);revisionRequired=true;
    }
    planningCalls=0;loadout();
-   return {isError:true,content:[{type:"text",text:lastFailure+"\n"+(implementing?"Remain in implementation: fix the concrete failure, then task_check again.":"Returned to planning: inspect the blocker and use plan revise to repair the unfinished task specification; preserve user files and completed history.")}]};
+   return {isError:true,content:[{type:"text",text:legacy+lastFailure+"\n"+(revisionRequired?"Specification repair required: use task_context for the complete current overview, then task_replan with one complete replacement task specification. Checks are paused until scope/check specifications are repaired. Preserve unrelated user files; do not repeat task_check red.":implementing?"Remain in implementation: fix the concrete failure, then task_check again.":"Returned to planning: inspect the blocker and revise the unfinished task specification; preserve user files and completed history.")}]};
   }
  };
  pi.registerTool({name:"task_check",label:"Check active task",description:"Run the active task's declared acceptance checks. action red records a failing behavior test; verify checks implementation and advances only on success. Scope/specification blockers return to planning. This tool does not claim completion without real checks.",parameters:{type:"object",properties:{action:{type:"string",enum:["red","verify"]}}},execute:async(_id,params,signal,_update,ctx)=>{if(canImplement())enterImplementation();return checkTask(params.action??"verify",signal,ctx);}});
- pi.registerTool({name:"task_context",label:"Read current task files",description:"Read bounded current source/test file snapshots for the active task after discovery is exhausted. Optional path selects an in-scope file and offset selects its character offset. At most two snapshots per unchanged artifact state. Use the contents to implement, then task_check.",parameters:{type:"object",properties:{path:{type:"string"},offset:{type:"integer",minimum:0}}},execute:async(_id,params,signal)=>{try{const result=await request({action:"task_context",...params},signal);return {content:[{type:"text",text:JSON.stringify(result.context)}]};}catch(e){return {isError:true,content:[{type:"text",text:e.message}]};}}});
+ pi.registerTool({name:"task_context",label:"Read current task files",description:"Read bounded current source/test file snapshots for the active task after discovery is exhausted. Every snapshot includes a bounded overview of all task files. Optional path prioritizes an in-scope file and offset selects its character offset. At most two snapshots per unchanged artifact state. Use the contents to implement, then task_check.",parameters:{type:"object",properties:{path:{type:"string"},offset:{type:"integer",minimum:0}}},execute:async(_id,params,signal)=>{try{const result=await request({action:"task_context",...params},signal);return {content:[{type:"text",text:JSON.stringify(result.context)}]};}catch(e){return {isError:true,content:[{type:"text",text:e.message}]};}}});
  const testTarget=()=>{const task=state?.tasks?.find(t=>t.id===state.active);return task?.test_files?.find(p=>!p.endsWith("/"))??task?.files?.find(p=>/(?:^|\/)(?:test_[^/]+\.py|[^/]+\.test\.[cm]?[jt]s)$/.test(p));};
  if(write)pi.registerTool({name:"write_task_test",label:"Write active task test",description:"Write a real behavior test for the active task. Supply the complete test file content only; the harness selects its allowed test path. This ends stalled inspection and restores normal tools.",parameters:{type:"object",properties:{content:{type:"string",minLength:1}},required:["content"]},async execute(id,params,signal,update,ctx){
   await request({action:"status"},signal);const target=testTarget();
@@ -116,6 +119,10 @@ export function installPlanning(pi,{env=process.env,cwd=process.cwd(),bash,write
   }
  });
  const taskSchema={type:"object",properties:{id:{type:"string"},title:{type:"string"},kind:{type:"string",enum:["code","docs","research","chore"]},files:{type:"array",items:{type:"string"}},test_files:{type:"array",items:{type:"string"}},done_when:{type:"string"},checks:{type:"array",items:{type:"object",properties:{argv:{type:"array",items:{type:"string"}}},required:["argv"]}}},required:["title","kind","files","done_when","checks"]};
+ pi.registerTool({name:"task_replan",label:"Repair blocked task specification",description:"Repair the active task after the host reports a scope or check-specification blocker. Supply ONE complete replacement task: title, kind, files, test_files for code, done_when and real check argv arrays. Use task_context.drift to explicitly decide how prior changes belong in scope; preserve unrelated files. Completed and other pending tasks are retained. This does not reset discovery limits or mark work complete.",parameters:{type:"object",properties:{task:taskSchema},required:["task"]},execute:async(_id,params,signal,_update,ctx)=>{
+  try{const result=await request({action:"task_revise",task:params.task},signal);revisionRequired=false;enterImplementation();return {content:[{type:"text",text:JSON.stringify(result)+"\nTask specification repaired. Implement from the current file overview, then task_check red/verify."}]};}
+  catch(e){if(/revision allowance exhausted/.test(e.message))stop(ctx,e.message);return {isError:true,content:[{type:"text",text:e.message}]};}
+ }});
  pi.registerTool({name:"plan",label:"Plan and verify",description:"If a roadmap already exists or a user request changed, use reconcile first: compare specs and progress, continue unchanged or update unfinished tasks and append new tasks while preserving completed history. For a new project start with roadmap: intent and items (todo titles). Resolve material questions with brief/clarify, then prepare one task per todo. Once prepared, start immediately: failing behavior test, plan red, implement, plan verify for green, next task. Do not remain in exploration after task preparation. Status/revise preserve completed work; advancement requires real checks and publication.",
   parameters:{type:"object",properties:{action:{type:"string",enum:["reconcile","roadmap","brief","clarify","status","prepare","propose","revise","red","verify"]},request_id:{type:"string",description:"Current review.request_id from plan status"},decision:{type:"string",enum:["continue","update","import"]},summary:{type:"string",description:"Compare the latest request with existing specs and actual progress; explain retained, changed and added work"},items:{type:"array",items:{type:"string"},description:"Roadmap todo titles; during reconcile only before task preparation"},user_flow:{type:"string"},success:{type:"string"},assumptions:{type:"array",items:{type:"string"}},questions:{type:"array",minItems:0,maxItems:3,items:{type:"string"}},intent:{type:"string"},tasks:{type:"array",items:taskSchema,description:"For reconcile: NEW tasks only, appended to the existing roadmap"},updates:{type:"array",items:taskSchema,description:"For reconcile: full replacement specs for named unfinished task IDs only; completed tasks cannot be rewritten"}},required:["action"]},
   async execute(_id,params,signal){try{const result=await request(params,signal);
@@ -135,6 +142,7 @@ export function installPlanning(pi,{env=process.env,cwd=process.cwd(),bash,write
  });
  on("tool_call",async (event,ctx)=>{
   if(halted)return stop(ctx,"Repeated tool loop stopped normally; work remains incomplete. Send a new instruction with a changed approach to retry.");
+  if(revisionRequired&&!["task_replan","task_context"].includes(event.toolName))return deny(ctx,"A verified specification blocker prevents this check. Use task_replan with a complete replacement active task; task_context supplies current files and outside-scope drift. Repeating red/status cannot repair scope.");
   const signature=JSON.stringify([event.toolName,event.input]);
   repeats=signature===lastCall?repeats+1:1;lastCall=signature;
   if(repeats>=4&&!(event.toolName==="plan"&&canImplement()&&repeats<6))return stop(ctx,"Repeated tool loop stopped normally: the same call kept repeating without progress. Work remains incomplete; change approach before retrying.");
@@ -145,7 +153,7 @@ export function installPlanning(pi,{env=process.env,cwd=process.cwd(),bash,write
    }
    return;
   }
-  if(["task_check","task_context"].includes(event.toolName))return;
+  if(["task_check","task_context","task_replan"].includes(event.toolName))return;
   try{
    await request({action:"progress",discovery:false});
    if(state.needsReview&&(READ.has(event.toolName)||event.toolName==="bash"||event.toolName==="agent_task")&&!["web_search","web_fetch"].includes(event.toolName))return {block:true,reason:"Use plan reconcile now; local inspection is paused until the existing specs and latest request are reconciled."};
@@ -171,9 +179,9 @@ export function installPlanning(pi,{env=process.env,cwd=process.cwd(),bash,write
   if(path){const p=relative(cwd,resolve(cwd,String(path))).replaceAll("\\","/");if(p===".agentbox/plan"||p.startsWith(".agentbox/plan/")||!task.files.some(f=>p===f||f.endsWith("/")&&p.startsWith(f)))return deny(ctx,"File is outside the active task scope. Workspace: "+cwd+". Allowed test target: "+(testTarget()??"revise the task to include a test file")+". Use write_task_test with real test content; do not probe directories or scratch paths.");}
  });
  on("tool_result",async e=>{
-  if(e.toolName==="task_context")await request({action:"status"});
+  if(["task_context","task_replan"].includes(e.toolName))await request({action:"status"});
   if(e.toolName==="plan"&&e.isError&&++planningCalls>=3&&canImplement())enterImplementation();
-  if(!["plan","task_check","task_context"].includes(e.toolName))await request({action:"progress",discovery:false});
+  if(!["plan","task_check","task_context","task_replan"].includes(e.toolName))await request({action:"progress",discovery:false});
   if(!["web_search","web_fetch"].includes(e.toolName)){
    if(state?.forceEdit&&(READ.has(e.toolName)||e.toolName==="bash"))return {content:[...(e.content??[]),{type:"text",text:state.nextAction}]};
    return;

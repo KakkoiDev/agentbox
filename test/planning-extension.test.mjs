@@ -163,7 +163,8 @@ test('three status polls switch to implementation, a concrete scope blocker rest
  const hooks={},tools=[];let active=['read','bash','write','edit','plan'],failure='Changes outside active task scope: scratch.py',checks=0,aborts=0;
  const state={active:'001',tasks:[{id:'001',files:['app.py'],checks:[{argv:['pytest']}]}]};
  installPlanning({on:(n,f)=>hooks[n]=f,registerTool:t=>tools.push(t),getActiveTools:()=>active,setActiveTools:n=>active=n},{cwd:'/project',env:{AGENTBOX_PLAN_SOCKET:'fixture'},ask:async req=>{
-  if(req.action==='verify'){checks++;if(failure)return {ok:false,error:failure};state.active=null;}
+  if(req.action==='verify'){checks++;if(failure){state.executionProgress={task:'001',calls:0,blocker:failure};return {ok:false,error:failure};}state.active=null;}
+  if(req.action==='task_revise')state.executionProgress.blocker=null;
   return {ok:true,result:structuredClone(state)};
  }});
  await hooks.before_agent_start({systemPrompt:''});
@@ -173,9 +174,10 @@ test('three status polls switch to implementation, a concrete scope blocker rest
  assert.ok(!(await visible(hooks,active)).includes('plan'));for(const t of ['read','bash','write','edit','task_check'])assert.ok((await visible(hooks,active)).includes(t),t);
  assert.equal(await hooks.tool_call({toolName:'bash',input:{command:'cat app.py'}}),undefined);
  const check=tools.find(t=>t.name==='task_check');const blocked=await check.execute('1',{});
- assert.equal(blocked.isError,true);assert.match(blocked.content[0].text,/Returned to planning/);assert.ok((await visible(hooks,active)).includes('plan'));
+ assert.equal(blocked.isError,true);assert.match(blocked.content[0].text,/Specification repair required/);assert.ok((await visible(hooks,active)).includes('task_replan'));
  // A legitimate scope revision must not be intercepted as another status poll.
- assert.equal(await hooks.tool_call({toolName:'plan',input:{action:'revise'}}),undefined);
+ assert.equal(await hooks.tool_call({toolName:'task_replan',input:{task:{}}}),undefined);
+ await tools.find(t=>t.name==='task_replan').execute('rev',{task:{}});
  failure='Verification failed or executed no tests; active task remains 001\n1 failed';
  const red=await check.execute('2',{});assert.equal(red.isError,true);assert.match(red.content[0].text,/Remain in implementation/);assert.ok(!(await visible(hooks,active)).includes('plan'));
  failure='';const done=await check.execute('3',{});assert.equal(done.isError,undefined);assert.equal(state.active,null);assert.equal(checks,3);assert.ok((await visible(hooks,active)).includes('plan'));
@@ -185,7 +187,7 @@ test('implementation cannot settle as complete before the harness checks the act
  const state={active:'001',tasks:[{id:'001',files:['app.py']}]};
  installPlanning({on:(n,f)=>hooks[n]=f,registerTool:t=>tools.push(t),getActiveTools:()=>active,setActiveTools:n=>active=n},{env:{AGENTBOX_PLAN_SOCKET:'fixture'},ask:async req=>{if(req.action==='verify'){checks++;return {ok:false,error:'Changes outside active task scope: scratch.py'};}return {ok:true,result:state};}});
  await hooks.before_agent_start({systemPrompt:''});for(let i=0;i<3;i++)await hooks.tool_call({toolName:'plan',input:{action:'status'}});
- const settled=await hooks.agent_before_settle({outcome:'completed',entries:[]});assert.equal(checks,1);assert.equal(settled.continue,true);assert.match(settled.entries[0].content,/scratch.py/);assert.ok((await visible(hooks,active)).includes('plan'));assert.equal(state.active,'001');
+ const settled=await hooks.agent_before_settle({outcome:'completed',entries:[]});assert.equal(checks,1);assert.equal(settled.continue,true);assert.match(settled.entries[0].content,/scratch.py/);assert.ok((await visible(hooks,active)).includes('task_replan'));assert.equal(state.active,'001');
 });
 
 test('advertised schemas are filtered while hidden registered tools still reach guards; forced choices use provider shape',async()=>{
@@ -197,4 +199,11 @@ test('advertised schemas are filtered while hidden registered tools still reach 
  const anthropic=await hooks.before_provider_request({payload:{tools:[{name:'bash'},{name:'task_context'}],tool_choice:{type:'tool',name:'bash'}}});assert.deepEqual(anthropic.tools,[{name:'task_context'}]);assert.deepEqual(anthropic.tool_choice,{type:'auto'});
  const google=await hooks.before_provider_request({payload:{tools:[{functionDeclarations:[{name:'bash'},{name:'task_check'}]}]}});assert.deepEqual(google.tools,[{functionDeclarations:[{name:'task_check'}]}]);
  assert.equal((await hooks.tool_call({toolName:'bash',input:{command:'cat vendor.py'}})).block,true);
+});
+
+test('legacy acceptance-only tasks run their declared verification instead of an impossible red phase',async()=>{
+ const hooks={},tools=[],calls=[];const state={active:'001',tasks:[{id:'001',tdd:false,files:['app.py']}]};
+ installPlanning({on:(n,f)=>hooks[n]=f,registerTool:t=>tools.push(t)},{env:{AGENTBOX_PLAN_SOCKET:'fixture'},ask:async req=>{calls.push(req.action);return {ok:true,result:state};}});
+ await hooks.before_agent_start({systemPrompt:''});await tools.find(t=>t.name==='task_check').execute('c',{action:'red'});
+ assert.equal(calls.at(-1),'verify');assert.ok(!calls.includes('red'));
 });

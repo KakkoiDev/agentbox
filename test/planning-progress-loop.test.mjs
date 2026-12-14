@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdirSync,writeFileSync,symlinkSync} from 'node:fs';
+import {mkdirSync,writeFileSync,readFileSync,symlinkSync} from 'node:fs';
 import {join} from 'node:path';
 import {tempDir} from './temp-dir.mjs';
 import {createWorkflow} from '../lib/workflow.mjs';
@@ -18,10 +18,10 @@ async function fixture(){
  writeFileSync(join(work,'answer.py'),'def answer():\n    return 0\n');
  writeFileSync(join(work,'test_answer.py'),'from answer import answer\ndef test_answer():\n    assert answer() == 42\n');
  await manager.run({action:'progress',discovery:false});
- return {work,manager,make};
+ return {work,manager,make,stateFile:join(host,'state.json')};
 }
 
-test('varied discovery cannot run for hundreds of calls: bounded context and one four-call replan survive restart',async()=>{
+test('varied discovery cannot run for hundreds of calls: bounded overview and blocked-task revision survive restart',async()=>{
  const {work,manager,make}=await fixture();
  writeFileSync(join(work,'scratch.py'),'# unrelated exploration artifact\n');
  const hooks={},tools=[];let active=['bash','read','write','edit','plan'],executed=0,aborts=0;
@@ -36,23 +36,24 @@ test('varied discovery cannot run for hundreds of calls: bounded context and one
  for(let i=0;i<8;i++)assert.equal(await read(i),undefined);
  assert.equal(executed,8);assert.ok(!(await visible(hooks,active)).includes('bash'));assert.ok(!(await visible(hooks,active)).includes('read'));
  const context=tools.find(t=>t.name==='task_context');
- const overview=await context.execute('c',{});await hooks.tool_result({toolName:'task_context'});
+ const overview=await context.execute('c',{path:'test_answer.py'});await hooks.tool_result({toolName:'task_context'});
  const data=JSON.parse(overview.content[0].text);
  assert.ok(data.files.some(f=>f.path==='answer.py'&&f.content.includes('return 0')));
  assert.ok(data.files.some(f=>f.path==='missing.py'&&f.missing));
  await context.execute('c2',{path:'test_answer.py'});await hooks.tool_result({toolName:'task_context'});
  assert.ok(!(await visible(hooks,active)).includes('task_context'),'context cannot become another unbounded read tool');
  const check=tools.find(t=>t.name==='task_check');
- const blocked=await check.execute('check',{});assert.equal(blocked.isError,true);assert.match(blocked.content[0].text,/Returned to planning/);
- assert.ok((await visible(hooks,active)).includes('plan'));assert.ok((await visible(hooks,active)).includes('bash'));
- const resumed=make();await resumed.run({action:'reconcile',request_id:resumed.status().review.request_id,decision:'continue',summary:'Same task; retain bounded recovery.'});
- assert.equal(resumed.status().executionProgress.replans,1);assert.equal(resumed.status().executionProgress.contextReads,2);
- for(let i=8;i<12;i++)assert.equal(await read(i),undefined);
- assert.equal(executed,12);assert.ok(!(await visible(hooks,active)).includes('bash'));
- const exhausted=await check.execute('check2',{});assert.equal(exhausted.isError,true);assert.match(exhausted.content[0].text,/Discovery recovery exhausted/);
- // Replay the shape of the live 747-call loop; none may execute after the bounded stop.
- for(let i=12;i<150;i++){const stopped=await read(i);assert.equal(stopped.block,true);assert.equal(stopped.terminate,true);}
- assert.equal(executed,12);assert.equal(aborts,0);assert.equal(manager.status().active,'001');
+ const blocked=await check.execute('check',{});assert.equal(blocked.isError,true);assert.match(blocked.content[0].text,/Specification repair required/);
+ assert.ok((await visible(hooks,active)).includes('task_replan'));assert.ok(!(await visible(hooks,active)).includes('task_check'));
+ const resumed=make();await resumed.run({action:'reconcile',request_id:resumed.status().review.request_id,decision:'continue',summary:'Same task; retain blocked specification.'});
+ assert.match(resumed.status().executionProgress.blocker,/scratch.py/);assert.equal(resumed.status().executionProgress.contextReads,2);
+ const original=manager.status().tasks[0];
+ const revised=await tools.find(t=>t.name==='task_replan').execute('rev',{task:{...original,files:[...original.files,'scratch.py']}});
+ assert.equal(revised.isError,undefined);assert.equal(manager.status().executionProgress.calls,8,'scope expansion cannot manufacture discovery progress');
+ assert.equal(manager.status().executionProgress.revisionAttempts,1);assert.ok((await visible(hooks,active)).includes('task_check'));
+ // Replay the shape of the live 747-call loop; none may execute after exhaustion.
+ for(let i=8;i<150;i++){const stopped=await read(i);assert.equal(stopped.block,true);if(i>=13)assert.equal(stopped.terminate,true);}
+ assert.equal(executed,8);assert.equal(aborts,0);assert.equal(manager.status().active,'001');
  const settled=await hooks.agent_before_settle({outcome:'completed',entries:[]});assert.equal(settled.continue,false);
  // Only an actual scoped artifact change earns another discovery/context allowance.
  writeFileSync(join(work,'answer.py'),'def answer():\n    return 42\n');await manager.run({action:'progress',discovery:false});
@@ -71,4 +72,13 @@ test('bounded task context rejects escapes and symlinks, caps content, and persi
  assert.doesNotMatch(JSON.stringify(result.context),/DO_NOT_READ/);
  await assert.rejects(manager.run({action:'task_context',path:'answer.py'}),/allowance exhausted/);
  const resumed=make();assert.equal(resumed.status().executionProgress.contextReads,2);
+});
+
+test('old single-file context quotas migrate once to overview snapshots without reopening discovery',async()=>{
+ const {manager,stateFile,make}=await fixture();for(let i=0;i<8;i++)await manager.run({action:'progress',discovery:true});
+ const old=JSON.parse(readFileSync(stateFile,'utf8'));old.executionProgress.contextReads=2;old.executionProgress.replans=1;delete old.executionProgress.contextVersion;writeFileSync(stateFile,JSON.stringify(old));
+ const fresh=make();await fresh.run({action:'reconcile',request_id:fresh.status().review.request_id,decision:'continue',summary:'Resume the same task with improved overview context.'});
+ assert.equal(fresh.status().forceEdit,true);assert.equal(fresh.status().executionProgress.calls,8);assert.equal(fresh.status().executionProgress.replans,1);assert.equal(fresh.status().executionProgress.contextReads,0);
+ const overview=await fresh.run({action:'task_context',path:'test_answer.py',offset:1});assert.ok(overview.context.files.some(f=>f.path==='answer.py'&&f.offset===0&&f.content.startsWith('def answer')));
+ assert.equal(make().status().executionProgress.contextReads,1,'restart must not repeat the one-time migration');
 });
