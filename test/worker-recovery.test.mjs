@@ -131,3 +131,20 @@ test('unchanged tool results exhaust read access independently of routine checkp
  writeFileSync(join(work,'answer.py'),'def answer():\n    return 42\n');await resumed.run({action:'progress'});
  assert.equal(resumed.status().executionProgress.completedCalls,0);assert.equal(resumed.status().executionProgress.checkDue,true);
 });
+
+test('native fallback is durable, one per unchanged task, and cannot replenish failed attempts',async()=>{
+ const {manager,make,stateFile}=await fixture();
+ const args={action:'worker_checkpoint',kind:'edit_mismatch',message:'stale hash',path:'answer.py'};
+ await assert.rejects(manager.run({action:'worker_repair_fallback',path:'answer.py',message:'no effect'}),/current recorded/);
+ for(let i=0;i<3;i++)await manager.run(args);
+ const before=JSON.parse(readFileSync(stateFile));
+ const fallback=await manager.run({action:'worker_repair_fallback',path:'answer.py',message:'Line edit has no effect'});
+ assert.equal(fallback.checkpoint.recovery.attempt,3);assert.equal(fallback.checkpoint.recovery.repairMode,'native');
+ assert.doesNotMatch(JSON.stringify(fallback.checkpoint.failure),/stale hash/);
+ const resumed=make();await resumed.run({action:'reconcile',request_id:resumed.status().review.request_id,decision:'continue',summary:'Continue unchanged'});
+ await assert.rejects(resumed.run({action:'worker_repair_fallback',path:'answer.py',message:'no effect'}),/already used/);
+ await assert.rejects(resumed.run(args),/exhausted after 3/);
+ const after=JSON.parse(readFileSync(stateFile));assert.deepEqual(after.tasks,before.tasks);assert.deepEqual(after.executionProgress,before.executionProgress);
+ const payload={messages:[],tools:[{function:{name:'task_edit'}}]};
+ assert.equal(structuredRepair(payload,fallback.checkpoint,{api:'openai-completions',id:'flint-fixture',baseUrl:'http://127.0.0.1/v1'}),undefined);
+});

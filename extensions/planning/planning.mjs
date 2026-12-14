@@ -8,11 +8,11 @@ export function installPlanning(pi,{env=process.env,cwd=process.cwd(),bash,write
  let state,continuations=0,lastCall="",repeats=0,denials=0,halted=false,pendingUserInput=false,recordedInput,implementationTools,closed=false,lastLoadout,implementing=false,planningCalls=0,lastFailure="",visibleTools,revisionRequired=false;
  const reviewResearchCalls=new Set();
  const workers=env.AGENTBOX_CHECKPOINT_WORKERS!=="0";
- let checkpoint,checkpointOffset,lastInput,lastTool,outputCut=false,repairAdapter;
+ let checkpoint,checkpointOffset,lastInput,lastTool,outputCut=false,repairAdapter,repairRejected;
  let pendingCheck;
  const repairInstruction=()=>{
   const repair=state?.executionProgress?.repair;
-  if(!repair)return "";
+  if(!repair)return checkpoint?.recovery?.repairPath?"The constrained repair was rejected. Use native edit/write for "+checkpoint.recovery.repairPath+" from the supplied current source and actual task/check diagnostics. Do not inspect or repeat the rejected proposal.":"";
   return repair.path?"Fix "+repair.path+":"+repair.line+" now: "+repair.error+". Use edit with this project-relative path for the smallest source repair, then run task_check. Do not inspect installed libraries or rewrite the test suite for this diagnostic.\nCurrent source starting at line "+repair.startLine+":\n"+repair.source:"Fix the last recorded source error before further inspection: "+repair.error+"\n"+repair.diagnostic;
  };
  const awaitingEdit=()=>state?.executionProgress?.checkRepair===true||state?.tasks?.find(t=>t.id===state.active)?.red?.awaitingEdit===true;
@@ -39,7 +39,7 @@ export function installPlanning(pi,{env=process.env,cwd=process.cwd(),bash,write
   if(!workers||!canImplement())return false;
   if(checkpoint?.failure?.kind==="edit_mismatch"&&["no_action","output_limit"].includes(kind)){
    path??=checkpoint.failure.path;kind="edit_mismatch";
-   message="Original edit was not applied. "+checkpoint.failure.message+"\nWorker failure: "+message;
+   message="The previous exact edit was not applied. Use current source and the actual task/check diagnostic. Worker failure: "+message;
   }
   try{
    const result=await request({action:"worker_checkpoint",kind,message,...(path?{path}: {})});
@@ -57,7 +57,7 @@ export function installPlanning(pi,{env=process.env,cwd=process.cwd(),bash,write
  };
  const newRead=()=>(state?.executionProgress?.targetedReads??0)<8&&(state?.executionProgress?.targetedChars??0)<32000;
  const boundedRead=()=>!!read&&(state?.executionProgress?.completedCalls??0)<24&&(newRead()||state?.executionProgress?.readReceipts?.length>0);
- const sourceTarget=()=>canImplement()&&state?.executionProgress?.checkRepair?state.executionProgress.repair?.path:null;
+ const sourceTarget=()=>canImplement()?(state?.executionProgress?.checkRepair?state.executionProgress.repair?.path:null)??(checkpoint?.recovery?.repairMode==="native"?checkpoint.recovery.repairPath:null):null;
  const loadout=()=>{
   if(closed||!pi.getActiveTools||!pi.setActiveTools)return;
   try{
@@ -108,7 +108,7 @@ export function installPlanning(pi,{env=process.env,cwd=process.cwd(),bash,write
    }
    if(sourceTarget()&&["edit","write","task_edit"].includes(declaration.name)){
     const key=declaration.parameters?"parameters":declaration.input_schema?"input_schema":null;
-    if(key)return {...declaration,[key]:{...declaration[key],properties:{...declaration[key].properties,path:{type:"string",enum:[sourceTarget()],description:"Exact project-relative file reported by the current parser failure."}}}};
+    if(key)return {...declaration,[key]:{...declaration[key],properties:{...declaration[key].properties,path:{type:"string",enum:[sourceTarget()],description:"Exact project-relative file for the current source repair."}}}};
    }
 
    if(declaration.name==="task_check"){
@@ -262,7 +262,7 @@ export function installPlanning(pi,{env=process.env,cwd=process.cwd(),bash,write
  on("input",async(event={})=>{
   if(event.source==="extension")return;
   pendingUserInput=true;recordedInput=undefined;continuations=0;lastCall="";repeats=0;denials=0;halted=false;planningCalls=0;implementing=false;lastFailure="";
-  checkpoint=undefined;checkpointOffset=undefined;outputCut=false;repairAdapter=undefined;
+  checkpoint=undefined;checkpointOffset=undefined;outputCut=false;repairAdapter=undefined;repairRejected=undefined;
   if(typeof event.text==="string"&&event.text.trim()){await request({action:"request",text:event.text,userInput:true});recordedInput=event.text;pendingUserInput=false;}
  });
 
@@ -340,8 +340,7 @@ export function installPlanning(pi,{env=process.env,cwd=process.cwd(),bash,write
   if(workers&&["edit","task_edit"].includes(e.toolName)&&e.isError&&/Could not find the exact text|oldText.*(?:match|found)|old text.*(?:match|found)|Source hash changed/i.test(JSON.stringify(e.content))){
    const input=e.input??(lastTool===e.toolName?lastInput:undefined),candidate=input?.path;
    const path=typeof candidate==="string"?relative(cwd,resolve(cwd,candidate)).replaceAll("\\","/"):undefined;
-   const intent=e.toolName==="task_edit"?{start_line:input?.start_line,end_line:input?.end_line,lines:input?.lines}:{replacement:input?.newText??input?.edits?.map(edit=>edit.newText)};
-   const diagnostic=(e.content??[]).map(c=>c.text??"").join("\n")+"\nFAILED CHANGE INTENT ONLY (unverified proposal, not current source or new requirements): "+JSON.stringify(intent).slice(0,2500);
+   const diagnostic=(e.content??[]).map(c=>c.text??"").join("\n")+"\nDiscard the rejected patch. Implement the active task using current source and actual check diagnostics.";
    if(await recover(ctx,"edit_mismatch",diagnostic,path))return {content:[{type:"text",text:"Exact edit failed and was NOT applied. The host discarded the stale patch/history and supplied current source in a fresh worker checkpoint. Use that source for a corrected action; do not retry the previous oldText."}],isError:true};
    if(canImplement())stop(ctx,lastFailure||"Exact edit recovery unavailable; work remains incomplete.");
   }
@@ -358,13 +357,22 @@ export function installPlanning(pi,{env=process.env,cwd=process.cwd(),bash,write
   if(event.message?.role!=="assistant")return;
   outputCut=event.message.stopReason==="length";
   const file=repairAdapter;repairAdapter=undefined;
-  if(file){try{const message=structuredRepairMessage(event.message,file);if(message){traceDecision("planning","structured_repair_accepted",{path:file.path,sha256:file.sha256});return {message};}}catch(e){lastFailure="Structured repair rejected without execution: "+e.message;traceDecision("planning","structured_repair_rejected",{path:file.path,reason:e.message});return {message:{...event.message,stopReason:"stop",content:[{type:"text",text:lastFailure}]}};}}
+  if(file){try{const message=structuredRepairMessage(event.message,file);if(message){traceDecision("planning","structured_repair_accepted",{path:file.path,sha256:file.sha256});return {message};}}catch(e){if(!/native or embedded tool call/.test(e.message))repairRejected={path:file.path,message:e.message};lastFailure="Structured repair rejected without execution: "+e.message;traceDecision("planning","structured_repair_rejected",{path:file.path,reason:e.message});return {message:{...event.message,stopReason:"stop",content:[{type:"text",text:lastFailure}]}};}}
  });
  const resumeEntries=event=>[...(event.entries??[]),{type:"custom_message",customType:"worker-checkpoint",display:true,content:"The host prepared a fresh checkpoint for the same unfinished task. Act on the current source and recorded failure; do not repeat the previous proposal."}];
  on("agent_before_settle",async (event,ctx)=>{
   if(halted)return {continue:false,entries:event.entries??[]};
   await request({action:"status"},undefined,false);
   if(state.clarification?.waiting)return {continue:false,entries:event.entries??[]};
+  if(repairRejected&&canImplement()){
+   const failure=repairRejected;repairRejected=undefined;
+   try{
+    const result=await request({action:"worker_repair_fallback",...failure});
+    checkpoint=result.checkpoint;checkpointOffset=undefined;loadout();
+    traceDecision("planning","structured_repair_fallback",{path:failure.path,reason:failure.message});
+    return {continue:true,entries:resumeEntries(event)};
+   }catch(e){lastFailure=e.message;stop(ctx,lastFailure);return {continue:false,entries:event.entries??[]};}
+  }
   if(outputCut&&canImplement()){
    outputCut=false;
    if(await recover(undefined,"output_limit","Previous worker exhausted its output without completing the task; discard carried thinking."))return {continue:true,entries:resumeEntries(event)};
