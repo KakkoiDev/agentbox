@@ -207,3 +207,26 @@ test('legacy acceptance-only tasks run their declared verification instead of an
  await hooks.before_agent_start({systemPrompt:''});await tools.find(t=>t.name==='task_check').execute('c',{action:'red'});
  assert.equal(calls.at(-1),'verify');assert.ok(!calls.includes('red'));
 });
+
+
+test('review schemas expose reconciliation and the current token instead of inviting status polling',async()=>{
+ const hooks={},state={needsReview:true,review:{request_id:'r42'},tasks:[],active:null};let active=['plan','bash'];
+ installPlanning({on:(n,f)=>hooks[n]=f,registerTool:()=>{},getActiveTools:()=>active,setActiveTools:n=>active=n},{env:{AGENTBOX_PLAN_SOCKET:'fake'},ask:async()=>({ok:true,result:state})});
+ await hooks.before_agent_start({systemPrompt:''});
+ const schema={type:'object',properties:{action:{type:'string',enum:['status','reconcile','roadmap']},request_id:{type:'string'}},required:['action']};
+ const formats=[{type:'function',function:{name:'plan',parameters:schema}},{name:'plan',input_schema:schema},{functionDeclarations:[{name:'plan',parameters:schema}]}];
+ for(const tool of formats){
+  const {tools}=await hooks.before_provider_request({payload:{tools:[tool]}});
+  const declaration=tools[0].function??tools[0].functionDeclarations?.[0]??tools[0];
+  const actual=declaration.parameters??declaration.input_schema;
+  assert.deepEqual(actual.properties.action.enum,['reconcile']);assert.deepEqual(actual.properties.request_id.enum,['r42']);
+  assert.ok(['action','request_id','decision','summary'].every(p=>actual.required.includes(p)));
+ }
+ assert.deepEqual(schema.properties.action.enum,['status','reconcile','roadmap'],'registered schema must not be mutated');
+ state.review.request_id='r43';
+ const updated=await hooks.before_provider_request({payload:{tools:[formats[0]]}});assert.deepEqual(updated.tools[0].function.parameters.properties.request_id.enum,['r43']);
+ state.needsReview=false;state.needsRoadmap=true;
+ const roadmap=await hooks.before_provider_request({payload:{tools:[formats[0]]}});assert.deepEqual(roadmap.tools[0].function.parameters.properties.action.enum,['roadmap']);
+ state.needsRoadmap=false;state.needsBrief=true;
+ const brief=await hooks.before_provider_request({payload:{tools:[formats[0]]}});assert.deepEqual(brief.tools[0].function.parameters.properties.action.enum,['brief','clarify']);
+});

@@ -57,13 +57,23 @@ export function installPlanning(pi,{env=process.env,cwd=process.cwd(),bash,write
   const payload=event.payload;
   if(!visibleTools||!Array.isArray(payload?.tools))return;
   const allowed=new Set(visibleTools);
+  const narrow=declaration=>{
+   if(declaration.name!=="plan")return declaration;
+   const actions=state.needsReview?["reconcile"]:state.needsRoadmap?["roadmap"]:state.needsBrief?["brief","clarify"]:null;
+   if(!actions)return declaration;
+   const key=declaration.parameters?"parameters":declaration.input_schema?"input_schema":null;
+   if(!key)return declaration;
+   const schema=declaration[key],properties={...schema.properties,action:{...schema.properties?.action,enum:actions}};
+   if(state.needsReview&&state.review?.request_id)properties.request_id={...properties.request_id,type:"string",enum:[state.review.request_id],description:"Current review token; use this exact value."};
+   return {...declaration,[key]:{...schema,properties,required:[...new Set([...(schema.required??[]),...(state.needsReview?["request_id","decision","summary"]:[])])]}};
+  };
   const tools=payload.tools.flatMap(tool=>{
    if(Array.isArray(tool.functionDeclarations)){
-    const declarations=tool.functionDeclarations.filter(f=>allowed.has(f.name));
+    const declarations=tool.functionDeclarations.filter(f=>allowed.has(f.name)).map(narrow);
     return declarations.length?[{...tool,functionDeclarations:declarations}]:[];
    }
    const name=tool.function?.name??tool.name;
-   return !name||allowed.has(name)?[tool]:[];
+   return !name||allowed.has(name)?[tool.function?{...tool,function:narrow(tool.function)}:narrow(tool)]:[];
   });
   const result={...payload,tools};
   const forced=payload.tool_choice?.function?.name??payload.tool_choice?.name;
