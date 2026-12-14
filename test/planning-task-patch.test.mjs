@@ -129,7 +129,7 @@ test('real Pi repairs scope, receives rejected-red diagnostics and executes red/
   broker=await serveDelegation(manager,join(root,'plan.sock'));
   server=createServer(async(req,res)=>{
    let body='';for await(const part of req)body+=part;const payload=JSON.parse(body);advertised.push(payload.tools.map(t=>t.function.name));
-   if(count===1)assert.match(JSON.stringify(payload.messages),/Ignored extra fields: intent, tasks/);
+   if(count===1){assert.match(JSON.stringify(payload.messages),/Ignored extra fields: intent, tasks/);const system=payload.messages.find(m=>['system','developer'].includes(m.role)).content;const current=JSON.parse(system.slice(system.lastIndexOf('Current workflow: ')+'Current workflow: '.length));assert.equal(current.needsReview,false,'real Pi must not retain the initial pending-review system state');}
    if(count===4){assert.ok(!advertised.at(-1).includes('task_check'),'syntax repair requires editing before another check');assert.match(JSON.stringify(payload.messages),/SyntaxError: Unexpected token/,'actual diagnostic must reach the next provider request');assert.match(JSON.stringify(payload.messages),/answer\.test\.mjs/);assert.equal(manager.status().executionProgress.blocker,null);assert.equal(manager.status().tasks[0].red,null,'syntax failure cannot record red');assert.ok(advertised.at(-1).includes('edit'));}
    const step=steps[count++];if(step?.name==='plan')step.args.request_id=manager.status().review.request_id;
    const batch=step?[{index:0,id:'call'+count,type:'function',function:{name:step.name,arguments:JSON.stringify(step.args)}}]:[];

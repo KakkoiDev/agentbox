@@ -231,3 +231,21 @@ test('review schemas expose reconciliation and the current token instead of invi
  state.needsRoadmap=false;state.needsBrief=true;
  const brief=await hooks.before_provider_request({payload:{tools:[formats[0]]}});assert.deepEqual(brief.tools[0].function.parameters.properties.action.enum,['brief','clarify']);
 });
+
+test('every provider request refreshes stale high-priority workflow and base tool inventory',async()=>{
+ const hooks={},tools=[],state={needsReview:true,review:{request_id:'rOld'},active:'001',tasks:[{id:'001',files:['app.py']}],phase:'reconcile',nextAction:'Reconcile old request'};let active=['bash','read','edit','write','plan'];
+ installPlanning({on:(n,f)=>hooks[n]=f,registerTool:t=>tools.push(t),getActiveTools:()=>active,setActiveTools:n=>active=n},{env:{AGENTBOX_PLAN_SOCKET:'fake'},ask:async()=>({ok:true,result:state})});
+ const initial=(await hooks.before_agent_start({systemPrompt:'base\n<tools>\n- read: inspect\n- bash: shell\n</tools>'})).systemPrompt;
+ state.needsReview=false;state.phase='implement';state.nextAction='Old generic check instruction';state.forceEdit=true;state.executionProgress={task:'001',calls:8};state.tasks[0].red={recorded:true,awaitingEdit:true};state.review={request_id:'rNew',waiting:false};
+ await tools.find(t=>t.name==='plan').execute('r',{action:'reconcile',decision:'continue',request_id:'rOld',summary:'Resume'});
+ const declarations=active.map(name=>({type:'function',function:{name}}));
+ const payloads=[{tools:declarations,messages:[{role:'developer',content:initial},{role:'user',content:initial}]},{tools:declarations,system:[{type:'text',text:initial}]},{tools:declarations,systemInstruction:{parts:[{text:initial}]}}];
+ for(const payload of payloads){
+  const result=await hooks.before_provider_request({payload});
+  const actual=result.messages?.[0].content??result.system?.[0].text??result.systemInstruction.parts[0].text;
+  assert.match(actual,/"needsReview":false/);assert.doesNotMatch(actual,/rOld/);assert.match(actual,/NEXT: An unchanged check result requires an edit/);
+  const inventory=actual.match(/<tools>[\s\S]*?<\/tools>/)[0];assert.match(inventory,/edit, write/);assert.doesNotMatch(inventory,/\bread\b|\bbash\b|task_check/);
+  if(result.messages)assert.equal(result.messages[1].content,initial,'user content must remain untouched');
+ }
+ assert.match(initial,/"needsReview":true/,'original prompt must not be mutated');
+});

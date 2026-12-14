@@ -81,7 +81,23 @@ export function installPlanning(pi,{env=process.env,cwd=process.cwd(),bash,write
    const name=tool.function?.name??tool.name;
    return !name||allowed.has(name)?[tool.function?{...tool,function:narrow(tool.function)}:narrow(tool)]:[];
   });
+  const names=tools.flatMap(t=>t.functionDeclarations??[t.function??t]).map(t=>t.name).filter(Boolean);
+  const refresh=text=>{
+   if(typeof text!=="string"||!text.includes("\n\n## Project planning\n"))return text;
+   const marker=text.lastIndexOf("\nNEXT: ");
+   if(marker<0)return text;
+   const next=awaitingEdit()&&canImplement()?"An unchanged check result requires an edit. Fix the first reported source/test diagnostic or implement the recorded red. Use scoped edit/write now. Checks return after an actual artifact change; do not poll or rewrite specifications.":state.nextAction;
+   let current=text.slice(0,marker)+"\nNEXT: "+next+"\nTools available for this request: "+names.join(", ")+".\nCurrent workflow: "+JSON.stringify(state);
+   // Pi's base tool instructions are captured before our phase filter. Keep
+   // that high-priority inventory consistent with the actual provider schema.
+   current=current.replace(/<tools>[\s\S]*?<\/tools>/,"<tools>\nAvailable now: "+names.join(", ")+". Follow their current schemas.\n</tools>");
+   return current;
+  };
+  const content=value=>typeof value==="string"?refresh(value):Array.isArray(value)?value.map(part=>part?.type==="text"?{...part,text:refresh(part.text)}:part):value;
   const result={...payload,tools};
+  if(Array.isArray(payload.messages))result.messages=payload.messages.map(message=>["system","developer"].includes(message.role)?{...message,content:content(message.content)}:message);
+  if(payload.system!==undefined)result.system=content(payload.system);
+  if(payload.systemInstruction?.parts)result.systemInstruction={...payload.systemInstruction,parts:payload.systemInstruction.parts.map(part=>typeof part.text==="string"?{...part,text:refresh(part.text)}:part)};
   const forced=payload.tool_choice?.function?.name??payload.tool_choice?.name;
   if(forced&&!allowed.has(forced))result.tool_choice=payload.tool_choice.type==="tool"?{type:"auto"}:"auto";
   return result;
