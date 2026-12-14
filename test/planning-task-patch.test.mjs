@@ -228,11 +228,13 @@ test('local import failures pause red and verify until source is repaired',async
   const broken=make();await broken.run({action:'reconcile',request_id:broken.status().review.request_id,decision:'continue',summary:'Resume same checks'});
   // Keep the actual prior red/test snapshots but reproduce the Python import
   // failure from Nav with a deterministic command result.
+  writeFileSync(join(work,'answer.txt'),'STILL WRONG');await broken.run({action:'progress',discovery:false});
   const imported=createWorkflow({work,stateFile,requireRoadmap:true,runCheck:async()=>({code:2,out:'collected 6 items / 1 error',err:diagnostic})});
   await imported.run({action:'reconcile',request_id:imported.status().review.request_id,decision:'continue',summary:'Same task, repair local import'});
   await assert.rejects(imported.run({action}),/CURRENT SOURCE TO REPAIR/);assert.equal(imported.status().executionProgress.checkRepair,true,action);assert.equal(imported.status().executionProgress.blocker,null);
   const hooks={},tools=[];let active=['read','bash','edit','write','plan'];installPlanning({on:(n,f)=>hooks[n]=f,registerTool:t=>tools.push(t),getActiveTools:()=>active,setActiveTools:n=>active=n},{cwd:work,env:{AGENTBOX_PLAN_SOCKET:'fixture'},ask:async req=>{try{return {ok:true,result:await imported.run(req)}}catch(e){return {ok:false,error:e.message}}}});
   await hooks.before_agent_start({systemPrompt:''});const payload=await hooks.before_provider_request({payload:{tools:active.map(name=>({type:'function',function:{name}}))}});assert.ok(payload.tools.some(t=>t.function.name==='edit'));assert.ok(!payload.tools.some(t=>t.function.name==='task_check'));
+  assert.ok(!payload.tools.some(t=>['read','bash'].includes(t.function.name)), 'source repair must close discovery even below eight calls');
   assert.equal((await hooks.tool_call({toolName:'task_check',input:{action:'red'}})).block,true);
  }
 });
