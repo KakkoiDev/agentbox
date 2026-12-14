@@ -11,7 +11,7 @@ async function fixture(){
  const work=tempDir('ab-bounded-loop-');
  // Keep private host state outside the project snapshot.
  const host=tempDir('ab-bounded-host-');
- const make=()=>createWorkflow({work,stateFile:join(host,'state.json'),requireRoadmap:true,runCheck:async()=>({code:1,out:'1 failed',err:''})});
+ const make=()=>createWorkflow({work,stateFile:join(host,'state.json'),requireRoadmap:true,runCheck:async()=>({code:1,out:'1 failed\nAssertionError: expected answer 42',err:''})});
  const manager=make();
  await manager.run({action:'roadmap',intent:'Implement the answer',items:['Answer']});
  await manager.run({action:'prepare',intent:'Implement the answer',tasks:[{title:'Answer',kind:'code',files:['answer.py','test_answer.py','missing.py','src/'],test_files:['test_answer.py'],done_when:'Answer equals 42',checks:[{argv:['pytest']}]}]});
@@ -55,9 +55,9 @@ test('varied discovery cannot run for hundreds of calls: bounded overview and bl
  for(let i=8;i<150;i++){const stopped=await read(i);assert.equal(stopped.block,true);if(i>=13)assert.equal(stopped.terminate,true);}
  assert.equal(executed,8);assert.equal(aborts,0);assert.equal(manager.status().active,'001');
  const settled=await hooks.agent_before_settle({outcome:'completed',entries:[]});assert.equal(settled.continue,false);
- // Only an actual scoped artifact change earns another discovery/context allowance.
+ // An actual scoped edit restores context, but must reach a declared check before general discovery reopens.
  writeFileSync(join(work,'answer.py'),'def answer():\n    return 42\n');await manager.run({action:'progress',discovery:false});
- assert.equal(manager.status().executionProgress.replans,0);assert.equal(manager.status().executionProgress.contextReads,0);assert.equal(manager.status().forceEdit,false);
+ assert.equal(manager.status().executionProgress.replans,0);assert.equal(manager.status().executionProgress.contextReads,0);assert.equal(manager.status().forceEdit,true);assert.equal(manager.status().executionProgress.checkDue,true);await manager.run({action:'red'});assert.equal(manager.status().forceEdit,false);
 });
 
 test('bounded task context safely falls back for escapes, omits symlinks, caps content, and persists attempts',async()=>{
@@ -111,4 +111,27 @@ test('resuming an exhausted task automatically supplies source once and retains 
  assert.equal(make().status().executionProgress.contextReads,1);
  const again=await reconcile();assert.doesNotMatch(again.content[0].text,/CURRENT SCOPED SOURCE OVERVIEW/);
  assert.equal(make().status().executionProgress.contextReads,1);
+});
+
+test('forced implementation edits cannot buy another discovery window until a real check executes',async()=>{
+ const {manager,work,make}=await fixture();for(let i=0;i<8;i++)await manager.run({action:'progress',discovery:true});
+ for(let i=1;i<=3;i++){
+  writeFileSync(join(work,'answer.py'),`def answer():\n    return ${i}\n`);await manager.run({action:'progress',discovery:false});
+  assert.equal(manager.status().executionProgress.calls,0);assert.equal(manager.status().executionProgress.checkDue,true);assert.equal(manager.status().forceEdit,true);
+ }
+ const resumed=make();await resumed.run({action:'reconcile',request_id:resumed.status().review.request_id,decision:'continue',summary:'Same task, check the latest edit'});await resumed.run({action:'progress',discovery:false});
+ assert.equal(resumed.status().executionProgress.checkDue,true,'restart and reconciliation cannot bypass the check');
+ const hooks={},tools=[];let active=['read','bash','write','edit','plan'];
+ installPlanning({on:(n,f)=>hooks[n]=f,registerTool:t=>tools.push(t),getActiveTools:()=>active,setActiveTools:n=>active=n},{cwd:work,env:{AGENTBOX_PLAN_SOCKET:'fixture'},ask:async req=>{try{return {ok:true,result:await resumed.run(req)}}catch(e){return {ok:false,error:e.message}}}});
+ await hooks.before_agent_start({systemPrompt:''});const names=await visible(hooks,active);assert.ok(names.includes('task_check'));assert.ok(!names.includes('bash'));assert.ok(!names.includes('read'));
+ await tools.find(t=>t.name==='task_check').execute('red',{action:'red'});assert.equal(resumed.status().executionProgress.checkDue,false);assert.equal(resumed.status().forceEdit,false);assert.equal(resumed.status().tasks[0].red.current,true);
+ writeFileSync(join(work,'test_answer.py'),'from answer import answer\ndef test_answer():\n    assert answer() == 43\n');await resumed.run({action:'progress',discovery:false});
+ assert.equal(resumed.status().tasks[0].red.recorded,true);assert.equal(resumed.status().tasks[0].red.current,false,'historical red is not red for changed tests');
+});
+
+test('task_context accepts an absolute in-workspace file without losing its priority',async()=>{
+ const {manager,work}=await fixture();for(let i=0;i<8;i++)await manager.run({action:'progress',discovery:true});
+ const hooks={},tools=[];installPlanning({on:(n,f)=>hooks[n]=f,registerTool:t=>tools.push(t)},{cwd:work,env:{AGENTBOX_PLAN_SOCKET:'fixture'},ask:async req=>{try{return {ok:true,result:await manager.run(req)}}catch(e){return {ok:false,error:e.message}}}});
+ await hooks.before_agent_start({systemPrompt:''});const result=await tools.find(t=>t.name==='task_context').execute('c',{path:join(work,'answer.py'),offset:4});
+ const data=JSON.parse(result.content[0].text);assert.equal(data.warning,undefined);assert.equal(data.files[0].path,'answer.py');assert.equal(data.files[0].offset,4);
 });

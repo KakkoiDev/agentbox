@@ -61,6 +61,10 @@ export function installPlanning(pi,{env=process.env,cwd=process.cwd(),bash,write
   if(!visibleTools||!Array.isArray(payload?.tools))return;
   const allowed=new Set(visibleTools);
   const narrow=declaration=>{
+   if(declaration.name==="task_check"){
+    const task=state.tasks?.find(t=>t.id===state.active),key=declaration.parameters?"parameters":declaration.input_schema?"input_schema":null;
+    if(key&&task){const schema=declaration[key],action=task.tdd!==false&&(!task.red||task.red.current===false)?"red":"verify";return {...declaration,[key]:{...schema,properties:{...schema.properties,action:{type:"string",enum:[action]}},required:["action"]}};}
+   }
    if(declaration.name!=="plan")return declaration;
    const actions=state.needsReview?["reconcile"]:state.needsRoadmap?["roadmap"]:state.needsBrief?["brief","clarify"]:null;
    if(!actions)return declaration;
@@ -86,8 +90,12 @@ export function installPlanning(pi,{env=process.env,cwd=process.cwd(),bash,write
    if(typeof text!=="string"||!text.includes("\n\n## Project planning\n"))return text;
    const marker=text.lastIndexOf("\nNEXT: ");
    if(marker<0)return text;
-   const next=awaitingEdit()&&canImplement()?"An unchanged check result requires an edit. Fix the first reported source/test diagnostic or implement the recorded red. Use scoped edit/write now. Checks return after an actual artifact change; do not poll or rewrite specifications.":state.nextAction;
-   let current=text.slice(0,marker)+"\nNEXT: "+next+"\nTools available for this request: "+names.join(", ")+".\nCurrent workflow: "+JSON.stringify(state);
+   const task=state.tasks?.find(t=>t.id===state.active);
+   const next=awaitingEdit()&&canImplement()?"An unchanged check result requires an edit. Fix the first reported source/test diagnostic or implement the recorded red. Use scoped edit/write now. Checks return after an actual artifact change; do not poll or rewrite specifications.":canImplement()&&!revisionRequired&&task?.tdd&&(!task.red||task.red.current===false)?"Run task_check action red for the CURRENT tests before implementing their expected behavior. Write a real behavior test first only if one is missing. If collection/import fails, repair only the required source/stub, then rerun red. Keep the original task.":state.nextAction;
+   const executing=canImplement()&&!revisionRequired;
+   const contract="\n\n## Project planning\nImplementation is active. The roadmap and task are already prepared. Keep their requirements; do not propose, reconcile, redesign or reread planning files. Work on one concrete behavior or reported error at a time.\nUse the supplied source or one bounded task_context if available. Prefer the smallest exact edit; do not rewrite unrelated code or invent file paths. The harness runs a prerequisite red check before a first source edit if the current tests have not been checked. After a forced edit, run the declared task_check before more exploration.\nTDD state: red.current=true means the CURRENT test bytes have observed a failing assertion: implement, then verify. red.current=false (or no red) means the tests need red again. A syntax/import/collection error needs the smallest source/stub repair to let tests execute, not a new task or a full implementation first. Never introduce a bug or weaken tests to manufacture red. Keep tests unchanged between red and green.\nRead the actual check diagnostic and fix its first concrete cause. Use temporary-directory fixtures for test data; tests must not write persistent scratch files into the project. No unconditional passes or vacuous assertions. Do not delete unrelated user work. Completion requires the declared real checks and publication; the host owns roadmap advancement and Git publishing.\n";
+   const view=executing?{phase:state.phase,needsReview:false,needsRoadmap:false,needsBrief:false,intent:state.intent,user_flow:state.brief?.user_flow,success:state.brief?.success,active:state.active,tasks:[task],roadmap:state.roadmap,executionProgress:state.executionProgress,forceEdit:state.forceEdit}:state;
+   let current=(executing?text.slice(0,text.indexOf("\n\n## Project planning\n"))+contract:text.slice(0,marker))+"\nNEXT: "+next+"\nTools available for this request: "+names.join(", ")+"."+(executing&&lastFailure?"\nLatest check diagnostic (may predate the last edit; verify changes): "+lastFailure.split("\nCURRENT SOURCE")[0].slice(-2500):"")+"\nCurrent workflow: "+JSON.stringify(view);
    // Pi's base tool instructions are captured before our phase filter. Keep
    // that high-priority inventory consistent with the actual provider schema.
    current=current.replace(/<tools>[\s\S]*?<\/tools>/,"<tools>\nAvailable now: "+names.join(", ")+". Follow their current schemas.\n</tools>");
@@ -121,7 +129,7 @@ export function installPlanning(pi,{env=process.env,cwd=process.cwd(),bash,write
   }catch(e){
    if(closed)throw e;
    lastFailure=e.message;
-   if(/SyntaxError/.test(lastFailure))await request({action:"status"},signal);
+   if(/SyntaxError/.test(lastFailure)||state?.executionProgress?.checkDue)await request({action:"status"},signal);
    // Scope/specification blockers need planning; ordinary failing tests need implementation.
    if(/Changes outside active task scope|Code task checks executed no tests|explicit test|task.*scope/i.test(lastFailure.split("\n",1)[0])){
     implementing=false;
@@ -133,7 +141,7 @@ export function installPlanning(pi,{env=process.env,cwd=process.cwd(),bash,write
   }
  };
  pi.registerTool({name:"task_check",label:"Check active task",description:"Run the active task's declared acceptance checks. action red records a failing behavior test; verify checks implementation and advances only on success. Scope/specification blockers return to planning. This tool does not claim completion without real checks.",parameters:{type:"object",properties:{action:{type:"string",enum:["red","verify"]}}},execute:async(_id,params,signal,_update,ctx)=>{if(canImplement())enterImplementation();return checkTask(params.action??"verify",signal,ctx);}});
- pi.registerTool({name:"task_context",label:"Read current task files",description:"Read bounded current source/test file snapshots for the active task after discovery is exhausted. Every snapshot includes a bounded overview of all task files. Optional path prioritizes an explicit in-scope file; directory or invalid priorities safely fall back to the scoped overview. Offset selects the prioritized file character offset. At most two snapshots per unchanged artifact state. Use the contents to implement, then task_check.",parameters:{type:"object",properties:{path:{type:"string"},offset:{type:"integer",minimum:0}}},execute:async(_id,params,signal)=>{try{const result=await request({action:"task_context",...params},signal);return {content:[{type:"text",text:JSON.stringify(result.context)}]};}catch(e){return {isError:true,content:[{type:"text",text:e.message}]};}}});
+ pi.registerTool({name:"task_context",label:"Read current task files",description:"Read bounded current source/test file snapshots for the active task after discovery is exhausted. Every snapshot includes a bounded overview of all task files. Optional path prioritizes an explicit in-scope file; directory or invalid priorities safely fall back to the scoped overview. Offset selects the prioritized file character offset. At most two snapshots per unchanged artifact state. Use the contents to implement, then task_check.",parameters:{type:"object",properties:{path:{type:"string"},offset:{type:"integer",minimum:0}}},execute:async(_id,params,signal)=>{try{const path=typeof params.path==="string"&&params.path.startsWith(cwd+"/")?relative(cwd,params.path):params.path;const result=await request({action:"task_context",...params,path},signal);return {content:[{type:"text",text:JSON.stringify(result.context)}]};}catch(e){return {isError:true,content:[{type:"text",text:e.message}]};}}});
  const testTarget=()=>{const task=state?.tasks?.find(t=>t.id===state.active);return task?.test_files?.find(p=>!p.endsWith("/"))??task?.files?.find(p=>/(?:^|\/)(?:test_[^/]+\.py|[^/]+\.test\.[cm]?[jt]s)$/.test(p));};
  if(write)pi.registerTool({name:"write_task_test",label:"Write active task test",description:"Write a real behavior test for the active task. Supply the complete test file content only; the harness selects its allowed test path. This ends stalled inspection and restores normal tools.",parameters:{type:"object",properties:{content:{type:"string",minLength:1}},required:["content"]},async execute(id,params,signal,update,ctx){
   await request({action:"status"},signal);const target=testTarget();
@@ -236,6 +244,16 @@ export function installPlanning(pi,{env=process.env,cwd=process.cwd(),bash,write
   if(event.toolName==="bash"&&/\b(?:git\s+(?:commit|push|init)|gh\s+repo\s+create|agentbox\s+new)\b/.test(String(input.command)))return {block:true,reason:"Reuse the current project; plan verify owns Git publishing. Do not scaffold nested projects."};
   const path=input.path??input.file??input.filePath;
   if(path){const p=relative(cwd,resolve(cwd,String(path))).replaceAll("\\","/");if(p===".agentbox/plan"||p.startsWith(".agentbox/plan/")||!task.files.some(f=>p===f||f.endsWith("/")&&p.startsWith(f)))return deny(ctx,"File is outside the active task scope. Workspace: "+cwd+". Allowed test target: "+(testTarget()??"revise the task to include a test file")+". Use write_task_test with real test content; do not probe directories or scratch paths.");}
+  if(path&&["edit","write"].includes(event.toolName)&&task.tdd&&task.red?.current!==true&&!task.redAttempted){
+   const p=relative(cwd,resolve(cwd,String(path))).replaceAll("\\","/");
+   if(!task.test_files?.includes(p)){
+    // Capture the existing behavior before allowing the first implementation
+    // edit. Collection failures return their diagnostics, then permit a stub
+    // repair on the next attempt; they never become accepted red evidence.
+    const result=await checkTask("red",undefined,ctx);
+    if(result.isError&&!result.content.some(c=>/^No task artifact changed/.test(c.text??"")))return {block:true,reason:"Prerequisite red check ran before the source edit. Repair its first concrete failure, then retry.\n"+result.content.map(c=>c.text??"").join("\n")};
+   }
+  }
  });
  on("tool_result",async e=>{
   if(["task_context","task_replan","task_patch"].includes(e.toolName))await request({action:"status"});

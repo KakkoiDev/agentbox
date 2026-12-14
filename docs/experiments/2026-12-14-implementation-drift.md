@@ -1,0 +1,45 @@
+# Implementation drift despite a prepared roadmap
+
+## Observed problem
+
+Nav trace `8c4f4a64-2258-4405-8e95-6012f0464046` was formally in implementation, not planning: `needsReview=false`, roadmap/tasks prepared, and `plan` absent from the provider tool list. At the initial investigation it had 28 Bash calls and five write/edit attempts (including a failed exact edit). Later it spent multiple minutes rereading scenario tooling and requesting exhausted context instead of implementing. Its prose kept redesigning the whole feature and reasoning about how to satisfy red. This was an exploration/reasoning loop, not a spontaneous process crash.
+
+The existing task is broad: filesystem logic, a Textual UI, multiple key behaviors, translation, cleanup, scenario tests and packaging. A prepared checkbox alone does not make that a small coding step. The model also wrote tests with persistent project scratch output, introduced another syntax error, and used too-large exact edits. These are model-quality failures as well as harness-design issues. No root-authored Nav implementation was substituted.
+
+## Why previous controls were insufficient
+
+1. An actual scoped edit reset discovery to zero and immediately restored Bash/read. That rewarded even a small correction with eight more exploration calls before any verification. This repeated edit/read pattern could continue indefinitely without green.
+2. Refreshing the state did not remove earlier-stage instructions: the implementation system message still contained the roadmap/reconciliation manual, briefing choices, old review changes and assumptions. On a replay of the actual Nav state, owned planning content measured 12,915 characters; the phase-specific version measured 4,568 (whole system text 20,674 to 12,327). These are character counts, not token or speed measurements.
+3. `red.recorded=true` represented historical evidence but did not say whether CURRENT test bytes matched it. The model oscillated between verify, recollecting tests, and planning a whole implementation before a meaningful red.
+4. Telling the model the TDD order did not reliably enforce it. Two otherwise passing live trials first implemented READY, then restored WRONG to manufacture red. End-state verification alone missed this process failure.
+5. `task_context` expected project-relative priorities while the model reused absolute paths from ordinary read calls. An in-workspace priority could therefore fall back to an overview, spend a snapshot, and prompt more reading.
+
+## Changes
+
+Implementation gets a short phase-specific contract and a compact view of the active task, original goal/user flow/acceptance criteria, roadmap and current execution state. Earlier planning/review instructions are omitted from that phase, not erased from persisted history. Genuine pending review and specification repair keep their own routes.
+
+After discovery exhaustion, a scoped edit restores bounded current-source snapshots but sets persisted `checkDue`. General exploration remains paused until a declared check actually executes. Several small edits, status calls, reconciliation and restart cannot clear it. A scope-blocked check cannot count as execution. The next task does not inherit the previous task's pending check. This is a check-after-edit boundary, not a permanent ban on subsequent research or shell implementation.
+
+`red.current` compares the recorded test snapshot to current test hashes. The provider advertises `red` when current tests lack evidence and `verify` after a recorded current-test red. Historical red remains available but cannot imply current tests were observed failing.
+
+Before a first non-test source edit with no current red or prior check attempt for the current artifacts, the extension runs prerequisite red itself. Successful red precedes and admits the requested edit. Collection failures return diagnostics and block that edit once, allowing the concrete stub/source repair on retry. The attempt is fingerprinted against all scoped artifacts, so a repaired stub needs a fresh check before the next implementation edit. An attempt is not accepted red evidence; unchanged tests and real green remain required. A no-artifact check rejection does not forbid creating the first source artifact. No baseline or acceptance rule is relaxed. Tests can be written before this prerequisite. This protection covers edit/write tools; arbitrary Bash mutations remain a limitation.
+
+Absolute in-workspace context priorities are normalized to relative paths. Paths outside the workspace retain existing rejection/fallback rules.
+
+## Validation and live experiments
+
+All 360 tests pass, zero skipped. Tests cover persisted checkDue across repeated edits and restart, real check admission before discovery reopens, historical versus current red, provider phase-contract contents, actual Pi tool/action schemas, absolute context priority, automatic red before a source mutation, and a real collection-error/stub/red/green cycle. Existing scope, lifecycle, publication, review and research checks still run.
+
+An older mock emitted only `1 failed`, which is not the host's required behavior assertion evidence; its output now includes an assertion failure. A resumed workflow fixture needed an actual runCheck executor once the test began executing checks. The real Pi fixture now attempts red after writing its test, observes the missing stub, then creates it and proceeds. These fixture changes exercise the new contract instead of granting an unchecked reading window.
+
+| Actual default Flint trial | Outcome | Notes |
+| --- | --- | --- |
+| `I1RdmN`, intermediate phase contract | Runner passed, 133.363 s | Implemented before red, then restored WRONG before reimplementing. Process-quality failure retained. |
+| `gs3SF5`, state-specific action guidance | Runner passed, 102.292 s | Still implemented before red and restored WRONG. Instructions alone were insufficient. |
+| `gLPq6t`, prerequisite-check version | Passed, 99.557 s | Real red preceded READY edit, then green; exact test, scratch and original baseline retained. Duplicate concurrent reconcile calls produced errors before successful continuation. |
+
+These are small network-off real-Pi/Flint contract experiments with high thinking, not representative coding scores or proof of Nav completion. Durations are individual observations, not a statistically established speedup. The final tiny attempt fingerprint refinement was additionally validated in the full suite and the collection/stub regression.
+
+## Principles for future agents
+
+Inspect actual outgoing instructions, tool schemas, host state, artifact changes and executed checks together. Formal implementation mode does not imply useful implementation behavior. Keep each active handoff focused on the next observable behavior/error, not the entire workflow manual. After a code change, obtain evidence before buying another discovery window. Separate historical check evidence, current test identity, a check attempt and accepted red/green. Test intermediate event order, not merely final files. Run the necessary prerequisite automatically when a local model repeatedly fails to schedule it. Use temporary fixtures and meaningful assertions. Prepare future roadmap items around single behaviors; do not silently replace this session's broad existing task or adopt a new baseline to make the harness look successful.

@@ -243,7 +243,7 @@ test('every provider request refreshes stale high-priority workflow and base too
  for(const payload of payloads){
   const result=await hooks.before_provider_request({payload});
   const actual=result.messages?.[0].content??result.system?.[0].text??result.systemInstruction.parts[0].text;
-  assert.match(actual,/"needsReview":false/);assert.doesNotMatch(actual,/rOld/);assert.match(actual,/NEXT: An unchanged check result requires an edit/);
+  assert.match(actual,/"needsReview":false/);assert.doesNotMatch(actual,/rOld/);assert.match(actual,/NEXT: An unchanged check result requires an edit/);assert.match(actual,/Implementation is active/);assert.doesNotMatch(actual,/For a new project|FIRST check|decision update supplies/);const current=JSON.parse(actual.split('Current workflow: ')[1]);assert.equal(current.review,undefined,'past review history is not implementation instruction');
   const inventory=actual.match(/<tools>[\s\S]*?<\/tools>/)[0];assert.match(inventory,/edit, write/);assert.doesNotMatch(inventory,/\bread\b|\bbash\b|task_check/);
   if(result.messages)assert.equal(result.messages[1].content,initial,'user content must remain untouched');
  }

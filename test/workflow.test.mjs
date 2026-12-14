@@ -133,9 +133,9 @@ test('eight discovery calls without implementation force editing and restarts/st
  assert.equal(manager.status().forceEdit,true);assert.equal(manager.status().executionProgress.calls,8);assert.equal(manager.status().executionProgress.fingerprint,undefined,'source hashes stay in host state');
  await manager.run({action:'status'});assert.equal(manager.status().forceEdit,true);
  await manager.run({action:'revise',intent:'42',tasks:[{...task,test_files:['tests/answer.test.mjs']}]});assert.equal(manager.status().forceEdit,true);
- const resumed=createWorkflow({work,stateFile,requireRoadmap:true});await resumed.run({action:'reconcile',request_id:resumed.status().review.request_id,decision:'continue',summary:'Same task; resume implementation.'});assert.equal(resumed.status().forceEdit,true);
+ const resumed=createWorkflow({work,stateFile,requireRoadmap:true,runCheck:(argv,signal)=>runProcess(argv[0],argv.slice(1),work,{signal})});await resumed.run({action:'reconcile',request_id:resumed.status().review.request_id,decision:'continue',summary:'Same task; resume implementation.'});assert.equal(resumed.status().forceEdit,true);
  writeFileSync(join(work,'unrelated.txt'),'not implementation');await resumed.run({action:'progress',discovery:false});assert.equal(resumed.status().forceEdit,true);
- code(work,0);await resumed.run({action:'progress',discovery:false});assert.equal(resumed.status().forceEdit,false);assert.equal(resumed.status().executionProgress.calls,0);
+ code(work,0);await resumed.run({action:'progress',discovery:false});assert.equal(resumed.status().forceEdit,true,'a forced edit must be checked before reopening discovery');assert.equal(resumed.status().executionProgress.calls,0);assert.equal(resumed.status().executionProgress.checkDue,true);await assert.rejects(resumed.run({action:'red'}),/Changes outside/);assert.equal(resumed.status().executionProgress.checkDue,true,'a blocked check is not executed evidence');await resumed.run({action:'task_patch',include_files:['unrelated.txt'],test_files:['tests/answer.test.mjs']});await resumed.run({action:'red'});assert.equal(resumed.status().forceEdit,false);
 });
 
 test('rejected red bounds diagnostics for every check and preserves persisted task and recovery state',async()=>{
@@ -150,6 +150,6 @@ test('rejected red bounds diagnostics for every check and preserves persisted ta
   for(let i=0;i<8;i++){assert.ok(e.message.includes('SyntaxError: CHECK_'+i));assert.ok(e.message.includes('Check '+(i+1)+':'));}
   return true;
  });
- const after=JSON.parse(readFileSync(stateFile,'utf8'));assert.ok(after.executionProgress.checkRepair);delete after.executionProgress.checkRepair;assert.deepEqual(after,JSON.parse(before),'invalid red can record repair state but cannot refresh budgets, create a specification blocker, change baseline or record red');
+ const after=JSON.parse(readFileSync(stateFile,'utf8'));assert.ok(after.executionProgress.checkRepair);delete after.executionProgress.checkRepair;delete after.tasks[0].redAttemptedFingerprint;assert.deepEqual(after,JSON.parse(before),'invalid red can record repair state but cannot refresh budgets, create a specification blocker, change baseline or record red');
  assert.equal(events.at(-1).event,'task_red_rejected');assert.equal(events.at(-1).data.results.length,8);
 });
