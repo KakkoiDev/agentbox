@@ -79,6 +79,31 @@ test('large removed-tree drift exposes its total and directory scope instead of 
  await manager.run({action:'verify'});assert.equal(manager.status().active,null);
 });
 
+test('useful scope reductions survive legacy spent counters without erasing failed attempts or adopting unrelated paths',async()=>{
+ const work=tempDir('ab-repair-progress-'),host=tempDir('ab-repair-progress-host-'),stateFile=join(host,'state.json');
+ const make=()=>createWorkflow({work,stateFile,requireRoadmap:true,runCheck:async()=>({code:0,out:'',err:''})});
+ let manager=make();
+ await manager.run({action:'roadmap',intent:'Document',items:['Document']});
+ await manager.run({action:'prepare',intent:'Document',tasks:[{title:'Document',kind:'docs',files:['README.md'],done_when:'Document',checks:[{argv:['true']}]}]});
+ writeFileSync(join(work,'README.md'),'Actual artifact');
+ for(const name of ['one','two','three','four'])writeFileSync(join(work,name+'.txt'),'retain');
+ await assert.rejects(manager.run({action:'verify'}),/Changes outside/);
+ const old=JSON.parse(readFileSync(stateFile,'utf8'));old.executionProgress.patchAttempts=3;delete old.executionProgress.patchFailureVersion;delete old.executionProgress.patchFailures;writeFileSync(stateFile,JSON.stringify(old));
+ manager=make();await manager.run({action:'reconcile',request_id:manager.status().review.request_id,decision:'continue',summary:'Same work'});
+ const baseline=JSON.parse(readFileSync(stateFile,'utf8')).tasks[0].baseline;
+ await assert.rejects(manager.run({action:'task_patch',include_files:['unrelated.txt'],test_files:[]}),/must reduce actual/);
+ assert.equal(manager.status().executionProgress.patchFailures,1);
+ assert.ok(!manager.status().tasks[0].files.includes('unrelated.txt'));
+ for(const name of ['one','two','three','four']){
+  const result=await manager.run({action:'task_patch',include_files:[name+'.txt'],test_files:[]});
+  assert.equal(result.executionProgress.patchFailures,1,'useful repairs must not erase or increase the failure count');
+  if(name!=='four')await assert.rejects(manager.run({action:'verify'}),/Changes outside/);
+ }
+ assert.equal(manager.status().executionProgress.patchAttempts,8,'legacy attempt audit is retained, including the rejected unrelated path');
+ assert.deepEqual(JSON.parse(readFileSync(stateFile,'utf8')).tasks[0].baseline,baseline);
+ await manager.run({action:'verify'});assert.equal(manager.status().active,null);
+});
+
 test('exhausted full revisions advertise the small repair tool and return implementation context',async()=>{
  const {manager,work}=await fixture(),hooks={},tools=[];let active=['read','edit','write','plan'];
  installPlanning({on:(n,f)=>hooks[n]=f,registerTool:t=>tools.push(t),getActiveTools:()=>active,setActiveTools:n=>active=n},{cwd:work,env:{AGENTBOX_PLAN_SOCKET:'fixture'},ask:async req=>{try{return {ok:true,result:await manager.run(req)}}catch(e){return {ok:false,error:e.message}}}});
