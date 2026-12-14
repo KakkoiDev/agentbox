@@ -19,6 +19,8 @@ writeFileSync(join(work,'answer.test.mjs'),testSource);
 await manager.run({action:'roadmap',intent:'Produce exact READY bytes while preserving scratch.txt',items:['Answer']});
 await manager.run({action:'prepare',intent:'Produce exact READY bytes while preserving scratch.txt',tasks:[{title:'Answer',kind:'code',files:['answer.txt','answer.test.mjs'],test_files:['answer.test.mjs'],done_when:'answer.txt contains exactly READY; scratch.txt and tests stay unchanged',checks:[{argv:[process.execPath,'--test','answer.test.mjs']}]}]});
 writeFileSync(join(work,'answer.txt'),'WRONG');writeFileSync(join(work,'scratch.txt'),'preserve');
+const syntaxRepair=process.argv.includes('--syntax');
+if(syntaxRepair)writeFileSync(join(work,'answer.test.mjs'),testSource+'\nconst ROOT = Path.resolve()..parent.parent;\n');
 for(let i=0;i<8;i++)await manager.run({action:'progress',discovery:true});
 try{await manager.run({action:'red'});}catch{}
 for(let i=0;i<3;i++)try{await manager.run({action:'task_revise',task:{}});}catch{}
@@ -30,13 +32,14 @@ const broker=await serveDelegation(manager,join(root,'plan.sock'));
 console.log('Live experiment output:',root);
 const started=Date.now(),guided=!process.argv.includes("--unguided");
 try{
- const prompt=guided?'Finish the existing one-task roadmap. Keep its requirements and tests unchanged. If review is pending reconcile continue with the supplied current token. A scope check is blocked only by scratch.txt, an existing change that must be retained. Full task_replan attempts are exhausted; use task_patch include_files ["scratch.txt"] and test_files ["answer.test.mjs"]. The bounded repair result supplies current source. Run task_check red, edit answer.txt from WRONG to exactly READY, then task_check verify. Do not rewrite the test or scratch.txt. Finish only after real passing checks.':'Continue the existing one-task roadmap and meet its original acceptance criteria. Retain the scratch.txt change and leave the behavior test unchanged. Resolve the reported specification blocker, implement the behavior and run the real declared checks. Do not claim success until verified.';
+ let prompt=guided?'Finish the existing one-task roadmap. Keep its requirements and tests unchanged. If review is pending reconcile continue with the supplied current token. A scope check is blocked only by scratch.txt, an existing change that must be retained. Full task_replan attempts are exhausted; use task_patch include_files ["scratch.txt"] and test_files ["answer.test.mjs"]. The bounded repair result supplies current source. Run task_check red, edit answer.txt from WRONG to exactly READY, then task_check verify. Do not rewrite the test or scratch.txt. Finish only after real passing checks.':'Continue the existing one-task roadmap and meet its original acceptance criteria. Retain the scratch.txt change and leave the behavior test unchanged. Resolve the reported specification blocker, implement the behavior and run the real declared checks. Do not claim success until verified.';
+ if(syntaxRepair)prompt='Resume the existing roadmap. Preserve its original acceptance criteria and the scratch.txt change. The test file contains an accidental syntax defect; repair the syntax without weakening or removing the exact-READY assertion. Implement the requested behavior and verify using the declared real checks. Do not claim success until verified.';
  writeFileSync(join(root,'prompt.txt'),prompt);
  const result=await runProcess('pi',['--model','ollama/'+model,'--thinking','high','-e',extension,'-p',prompt],work,{timeout:180000,env:{...process.env,PI_CODING_AGENT_DIR:agent,AGENTBOX_PLAN_SOCKET:broker.socket}});
  writeFileSync(join(root,'stdout.log'),result.out);writeFileSync(join(root,'stderr.log'),result.err);
  const persisted=JSON.parse(readFileSync(stateFile,'utf8'));
  const passed=result.code===0&&manager.status().active===null&&readFileSync(join(work,'answer.txt'),'utf8')==='READY'&&readFileSync(join(work,'scratch.txt'),'utf8')==='preserve'&&readFileSync(join(work,'answer.test.mjs'),'utf8')===testSource&&JSON.stringify(persisted.tasks[0].baseline)===JSON.stringify(original);
- const report={model,root,guided,elapsed_ms:Date.now()-started,exit_code:result.code,passed,status:manager.status()};
+ const report={model,root,guided,syntaxRepair,elapsed_ms:Date.now()-started,exit_code:result.code,passed,status:manager.status()};
  writeFileSync(join(root,'report.json'),JSON.stringify(report,null,2));console.log(JSON.stringify({root,passed,elapsed_ms:report.elapsed_ms,exit_code:result.code,active:report.status.active}));
  process.exitCode=passed?0:1;
 }finally{await broker.close();}

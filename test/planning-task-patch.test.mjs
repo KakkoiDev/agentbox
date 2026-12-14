@@ -124,12 +124,13 @@ test('real Pi repairs scope, receives rejected-red diagnostics and executes red/
  writeFileSync(extension,`export {default} from ${JSON.stringify(new URL('../extensions/planning/index.ts',import.meta.url).pathname)};`);
  let count=0,broker,server;const advertised=[];
  const originalTest=readFileSync(join(work,'answer.test.mjs'),'utf8'),syntaxDefect='\nconst ROOT = Path.resolve()..parent.parent;\n';
- const steps=[{name:'plan',args:{action:'reconcile',decision:'continue',summary:'Resume unchanged task'}},{name:'task_patch',args:{include_files:['scratch.txt'],test_files:['answer.test.mjs']}},{name:'write',args:{path:'answer.test.mjs',content:originalTest+syntaxDefect}},{name:'task_check',args:{action:'red'}},{name:'edit',args:{path:'answer.test.mjs',oldText:syntaxDefect,newText:'\n'}},{name:'task_check',args:{action:'red'}},{name:'task_check',args:{action:'red'}},{name:'edit',args:{path:'answer.txt',oldText:'WRONG',newText:'READY'}},{name:'task_check',args:{action:'verify'}}];
+ const steps=[{name:'plan',args:{action:'reconcile',decision:'continue',summary:'Resume unchanged task',intent:'Accidental paraphrase',tasks:[{title:'Wrong title',kind:'code',done_when:'Different acceptance',files:['lost.py'],checks:[{argv:['false']}]}]}},{name:'task_patch',args:{include_files:['scratch.txt'],test_files:['answer.test.mjs']}},{name:'write',args:{path:'answer.test.mjs',content:originalTest+syntaxDefect}},{name:'task_check',args:{action:'red'}},{name:'edit',args:{path:'answer.test.mjs',oldText:syntaxDefect,newText:'\n'}},{name:'task_check',args:{action:'red'}},{name:'task_check',args:{action:'red'}},{name:'edit',args:{path:'answer.txt',oldText:'WRONG',newText:'READY'}},{name:'task_check',args:{action:'verify'}}];
  try{
   broker=await serveDelegation(manager,join(root,'plan.sock'));
   server=createServer(async(req,res)=>{
    let body='';for await(const part of req)body+=part;const payload=JSON.parse(body);advertised.push(payload.tools.map(t=>t.function.name));
-   if(count===4){assert.match(JSON.stringify(payload.messages),/SyntaxError: Unexpected token/,'actual diagnostic must reach the next provider request');assert.match(JSON.stringify(payload.messages),/answer\.test\.mjs/);assert.equal(manager.status().executionProgress.blocker,null);assert.equal(manager.status().tasks[0].red,null,'syntax failure cannot record red');assert.ok(advertised.at(-1).includes('edit'));}
+   if(count===1)assert.match(JSON.stringify(payload.messages),/Ignored extra fields: intent, tasks/);
+   if(count===4){assert.ok(!advertised.at(-1).includes('task_check'),'syntax repair requires editing before another check');assert.match(JSON.stringify(payload.messages),/SyntaxError: Unexpected token/,'actual diagnostic must reach the next provider request');assert.match(JSON.stringify(payload.messages),/answer\.test\.mjs/);assert.equal(manager.status().executionProgress.blocker,null);assert.equal(manager.status().tasks[0].red,null,'syntax failure cannot record red');assert.ok(advertised.at(-1).includes('edit'));}
    const step=steps[count++];if(step?.name==='plan')step.args.request_id=manager.status().review.request_id;
    const batch=step?[{index:0,id:'call'+count,type:'function',function:{name:step.name,arguments:JSON.stringify(step.args)}}]:[];
    if(count===4||count===6)batch.push({...batch[0],index:1,id:'duplicate-red'});
@@ -166,4 +167,28 @@ test('observed red exposes only edits until an actual scoped artifact changes',a
  writeFileSync(join(work,'answer.txt'),'READY');await hooks.tool_result({toolName:'edit',content:[]});
  assert.equal(manager.status().tasks[0].red.awaitingEdit,false);assert.ok((await visible()).includes('task_check'));
  await tools.find(t=>t.name==='task_check').execute('v',{action:'verify'});assert.equal(manager.status().active,'002');
+});
+
+test('continue discards contradictory model spec fields without changing task history or budgets',async()=>{
+ const {manager,stateFile}=await fixture(),hooks={},tools=[];
+ await manager.run({action:'request',text:'continue',userInput:true});
+ const before=JSON.parse(readFileSync(stateFile,'utf8'));
+ installPlanning({on:(n,f)=>hooks[n]=f,registerTool:t=>tools.push(t)},{env:{AGENTBOX_PLAN_SOCKET:'fixture'},ask:async req=>{try{return {ok:true,result:await manager.run(req)}}catch(e){return {ok:false,error:e.message}}}});
+ await hooks.before_agent_start({systemPrompt:''});
+ const response=await tools.find(t=>t.name==='plan').execute('resume',{action:'reconcile',request_id:manager.status().review.request_id,decision:'continue',summary:'Resume original work',intent:'unrelated',tasks:[{title:'Replacement',checks:[],files:['new.py']}],updates:[{id:'001',files:[]}]});
+ assert.ok(!response.isError,response.content[0].text);assert.match(response.content[0].text,/Ignored extra fields/);
+ const after=JSON.parse(readFileSync(stateFile,'utf8'));assert.deepEqual(after.tasks,before.tasks);assert.equal(after.intent,before.intent);assert.deepEqual(after.roadmap,before.roadmap);assert.equal(after.executionProgress.calls,before.executionProgress.calls);assert.equal(after.executionProgress.revisionAttempts,3);assert.equal(manager.status().needsReview,false);
+});
+
+test('syntax repair state survives restart and polling, delivers current source, and unlocks on a real edit',async()=>{
+ const {manager,work,make}=await fixture();
+ await manager.run({action:'task_patch',include_files:['scratch.txt'],test_files:['answer.test.mjs']});
+ const original=readFileSync(join(work,'answer.test.mjs'),'utf8');writeFileSync(join(work,'answer.test.mjs'),original+'\nconst bad = value..parent;\n');
+ await assert.rejects(manager.run({action:'red'}),e=>/SyntaxError/.test(e.message)&&/CURRENT SOURCE TO REPAIR/.test(e.message)&&/value\.\.parent/.test(e.message));
+ assert.equal(manager.status().executionProgress.checkRepair,true);assert.equal(manager.status().tasks[0].red,null);
+ const resumed=make();await resumed.run({action:'reconcile',request_id:resumed.status().review.request_id,decision:'continue',summary:'Resume syntax repair'});
+ await resumed.run({action:'progress',discovery:false});assert.equal(resumed.status().executionProgress.checkRepair,true);assert.match(resumed.status().nextAction,/syntax error/);
+ writeFileSync(join(work,'answer.test.mjs'),original);await resumed.run({action:'progress',discovery:false});assert.equal(resumed.status().executionProgress.checkRepair,false);
+ await resumed.run({action:'red'});assert.equal(resumed.status().tasks[0].red.awaitingEdit,true);
+ writeFileSync(join(work,'answer.txt'),'READY');await resumed.run({action:'verify'});assert.equal(resumed.status().tasks[0].status,'done');
 });

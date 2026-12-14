@@ -146,10 +146,10 @@ test('rejected red bounds diagnostics for every check and preserves persisted ta
  code(work,0);for(let i=0;i<8;i++)await manager.run({action:'progress',discovery:true});
  const before=readFileSync(stateFile,'utf8');
  await assert.rejects(manager.run({action:'red'}),e=>{
-  assert.ok(e.message.length<8200);
+  assert.ok(e.message.length<29000,'bounded diagnostics plus bounded repair source');
   for(let i=0;i<8;i++){assert.ok(e.message.includes('SyntaxError: CHECK_'+i));assert.ok(e.message.includes('Check '+(i+1)+':'));}
   return true;
  });
- assert.equal(readFileSync(stateFile,'utf8'),before,'invalid red cannot refresh budgets, create a specification blocker, change baseline or record red');
+ const after=JSON.parse(readFileSync(stateFile,'utf8'));assert.ok(after.executionProgress.checkRepair);delete after.executionProgress.checkRepair;assert.deepEqual(after,JSON.parse(before),'invalid red can record repair state but cannot refresh budgets, create a specification blocker, change baseline or record red');
  assert.equal(events.at(-1).event,'task_red_rejected');assert.equal(events.at(-1).data.results.length,8);
 });
