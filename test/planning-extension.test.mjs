@@ -163,7 +163,7 @@ test('three status polls switch to implementation, a concrete scope blocker rest
  const hooks={},tools=[];let active=['read','bash','write','edit','plan'],failure='Changes outside active task scope: scratch.py',checks=0,aborts=0;
  const state={active:'001',tasks:[{id:'001',files:['app.py'],checks:[{argv:['pytest']}]}]};
  installPlanning({on:(n,f)=>hooks[n]=f,registerTool:t=>tools.push(t),getActiveTools:()=>active,setActiveTools:n=>active=n},{cwd:'/project',env:{AGENTBOX_PLAN_SOCKET:'fixture'},ask:async req=>{
-  if(req.action==='verify'){checks++;if(failure){state.executionProgress={task:'001',calls:0,blocker:failure};return {ok:false,error:failure};}state.active=null;}
+  if(req.action==='verify'){checks++;if(failure){state.executionProgress={task:'001',calls:0,blocker:failure.startsWith('Changes outside')?failure:null};return {ok:false,error:failure};}state.active=null;}
   if(req.action==='task_revise')state.executionProgress.blocker=null;
   return {ok:true,result:structuredClone(state)};
  }});

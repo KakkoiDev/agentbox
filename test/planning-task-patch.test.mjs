@@ -188,7 +188,7 @@ test('syntax repair state survives restart and polling, delivers current source,
  await assert.rejects(manager.run({action:'red'}),e=>/SyntaxError/.test(e.message)&&/CURRENT SOURCE TO REPAIR/.test(e.message)&&/value\.\.parent/.test(e.message));
  assert.equal(manager.status().executionProgress.checkRepair,true);assert.equal(manager.status().tasks[0].red,null);
  const resumed=make();const review=await resumed.run({action:'reconcile',request_id:resumed.status().review.request_id,decision:'continue',summary:'Resume syntax repair'});assert.ok(review.context.files.some(f=>f.content?.includes('value..parent')),'restart must supply actual repair source without reopening discovery');
- await resumed.run({action:'progress',discovery:false});assert.equal(resumed.status().executionProgress.checkRepair,true);assert.match(resumed.status().nextAction,/syntax error/);
+ await resumed.run({action:'progress',discovery:false});assert.equal(resumed.status().executionProgress.checkRepair,true);assert.match(resumed.status().nextAction,/source\/test failure/);
  writeFileSync(join(work,'answer.test.mjs'),original);await resumed.run({action:'progress',discovery:false});assert.equal(resumed.status().executionProgress.checkRepair,false);
  await resumed.run({action:'red'});assert.equal(resumed.status().tasks[0].red.awaitingEdit,true);
  writeFileSync(join(work,'answer.txt'),'READY');await resumed.run({action:'verify'});assert.equal(resumed.status().tasks[0].status,'done');
@@ -219,4 +219,29 @@ test('automatic red permits a collection stub repair and rechecks before the nex
  assert.equal(manager.status().tasks[0].redAttempted,false,'changed sources invalidate the prerequisite attempt fingerprint');
  assert.equal(await hooks.tool_call({toolName:'edit',input:{path:'implementation.mjs',oldText:'answer=0',newText:'answer=42'}}),undefined);assert.equal(checksRun(),2);assert.equal(manager.status().tasks[0].red.current,true);
  writeFileSync(join(work,'implementation.mjs'),'export const answer=42;');await hooks.tool_result({toolName:'edit',content:[]});const verified=await tools.find(t=>t.name==='task_check').execute('v',{action:'verify'});assert.ok(!verified.isError,verified.content[0].text);assert.equal(checksRun(),3);
+});
+
+test('local import failures pause red and verify until source is repaired',async()=>{
+ for(const action of ['red','verify'])for(const diagnostic of ["ImportError: cannot import name 'read_file' from 'app.logic'","ModuleNotFoundError: No module named 'app.logic.filesystem'"]){
+  const {manager,work,make,stateFile}=await fixture();await manager.run({action:'task_patch',include_files:['scratch.txt','app/logic/filesystem.py'],test_files:['answer.test.mjs']});
+  if(action==='verify')await manager.run({action:'red'});
+  const broken=make();await broken.run({action:'reconcile',request_id:broken.status().review.request_id,decision:'continue',summary:'Resume same checks'});
+  // Keep the actual prior red/test snapshots but reproduce the Python import
+  // failure from Nav with a deterministic command result.
+  const imported=createWorkflow({work,stateFile,requireRoadmap:true,runCheck:async()=>({code:2,out:'collected 6 items / 1 error',err:diagnostic})});
+  await imported.run({action:'reconcile',request_id:imported.status().review.request_id,decision:'continue',summary:'Same task, repair local import'});
+  await assert.rejects(imported.run({action}),/CURRENT SOURCE TO REPAIR/);assert.equal(imported.status().executionProgress.checkRepair,true,action);assert.equal(imported.status().executionProgress.blocker,null);
+  const hooks={},tools=[];let active=['read','bash','edit','write','plan'];installPlanning({on:(n,f)=>hooks[n]=f,registerTool:t=>tools.push(t),getActiveTools:()=>active,setActiveTools:n=>active=n},{cwd:work,env:{AGENTBOX_PLAN_SOCKET:'fixture'},ask:async req=>{try{return {ok:true,result:await imported.run(req)}}catch(e){return {ok:false,error:e.message}}}});
+  await hooks.before_agent_start({systemPrompt:''});const payload=await hooks.before_provider_request({payload:{tools:active.map(name=>({type:'function',function:{name}}))}});assert.ok(payload.tools.some(t=>t.function.name==='edit'));assert.ok(!payload.tools.some(t=>t.function.name==='task_check'));
+  assert.equal((await hooks.tool_call({toolName:'task_check',input:{action:'red'}})).block,true);
+ }
+});
+
+test('ordinary failing green pauses repeated checks until the implementation changes',async()=>{
+ const {manager,work}=await fixture(),hooks={},tools=[];let active=['read','bash','edit','write','plan'];
+ installPlanning({on:(n,f)=>hooks[n]=f,registerTool:t=>tools.push(t),getActiveTools:()=>active,setActiveTools:n=>active=n},{cwd:work,env:{AGENTBOX_PLAN_SOCKET:'fixture'},ask:async req=>{try{return {ok:true,result:await manager.run(req)}}catch(e){return {ok:false,error:e.message}}}});
+ await hooks.before_agent_start({systemPrompt:''});await tools.find(t=>t.name==='task_patch').execute('p',{include_files:['scratch.txt'],test_files:['answer.test.mjs']});await tools.find(t=>t.name==='task_check').execute('r',{action:'red'});
+ writeFileSync(join(work,'answer.txt'),'ALMOST');await hooks.tool_result({toolName:'edit',content:[]});const failed=await tools.find(t=>t.name==='task_check').execute('bad-green',{action:'verify'});assert.equal(failed.isError,true);assert.equal(manager.status().executionProgress.checkRepair,true);assert.equal(manager.status().executionProgress.blocker,null);
+ const next=await hooks.before_provider_request({payload:{tools:active.map(name=>({type:'function',function:{name}}))}});assert.ok(next.tools.some(t=>t.function.name==='edit'));assert.ok(!next.tools.some(t=>t.function.name==='task_check'));assert.equal((await hooks.tool_call({toolName:'task_check',input:{action:'red'}})).block,true);
+ writeFileSync(join(work,'answer.txt'),'READY');await hooks.tool_result({toolName:'edit',content:[]});assert.equal(manager.status().executionProgress.checkRepair,false);const green=await tools.find(t=>t.name==='task_check').execute('green',{action:'verify'});assert.ok(!green.isError,green.content[0].text);assert.equal(manager.status().tasks[0].status,'done');
 });

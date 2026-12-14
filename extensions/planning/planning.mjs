@@ -129,7 +129,7 @@ export function installPlanning(pi,{env=process.env,cwd=process.cwd(),bash,write
   }catch(e){
    if(closed)throw e;
    lastFailure=e.message;
-   if(/SyntaxError/.test(lastFailure)||state?.executionProgress?.checkDue)await request({action:"status"},signal);
+   if(/SyntaxError|ImportError: cannot import name|ModuleNotFoundError|^Verification failed/.test(lastFailure)||state?.executionProgress?.checkDue)await request({action:"status"},signal);
    // Scope/specification blockers need planning; ordinary failing tests need implementation.
    if(/Changes outside active task scope|Code task checks executed no tests|explicit test|task.*scope/i.test(lastFailure.split("\n",1)[0])){
     implementing=false;
