@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {writeFileSync,readFileSync,mkdirSync} from 'node:fs';
+import {writeFileSync,readFileSync,mkdirSync,rmSync} from 'node:fs';
 import {createServer} from 'node:http';
 import {spawnSync} from 'node:child_process';
 import {join} from 'node:path';
@@ -60,6 +60,23 @@ test('targeted repair attempts are bounded across restart and cannot bypass requ
  await resumed.run({action:'reconcile',request_id:resumed.status().review.request_id,decision:'continue',summary:'Same request'});
  await assert.rejects(resumed.run({action:'task_patch',include_files:['scratch.txt'],test_files:['answer.test.mjs']}),/allowance exhausted/);
  assert.equal(resumed.status().executionProgress.blocker,manager.status().executionProgress.blocker);
+});
+
+test('large removed-tree drift exposes its total and directory scope instead of a misleading clipped file list',async()=>{
+ const work=tempDir('ab-removed-tree-'),host=tempDir('ab-removed-host-');
+ mkdirSync(join(work,'nav'));for(let i=0;i<75;i++)writeFileSync(join(work,'nav',`old-${i}.txt`),'old');
+ const manager=createWorkflow({work,stateFile:join(host,'state.json'),requireRoadmap:true,runCheck:async()=>({code:0,out:'',err:''})});
+ await manager.run({action:'roadmap',intent:'Document',items:['Document']});
+ await manager.run({action:'prepare',intent:'Document',tasks:[{title:'Document',kind:'docs',files:['README.md'],done_when:'Document',checks:[{argv:['true']}]}]});
+ writeFileSync(join(work,'README.md'),'Current work');rmSync(join(work,'nav'),{recursive:true});
+ await assert.rejects(manager.run({action:'verify'}),/Changes outside/);
+ const {context}=await manager.run({action:'task_context'});
+ assert.equal(context.drift.length,60);assert.equal(context.drift_total,75);
+ assert.deepEqual(context.scope_suggestions,[{include:'nav/',paths:75,changes:['removed']}]);
+ await assert.rejects(manager.run({action:'task_patch',include_files:Array.from({length:31},(_,i)=>`nav/old-${i}.txt`),test_files:[]}),/1–30.*trailing-slash directory/);
+ const patched=await manager.run({action:'task_patch',include_files:['nav/'],test_files:[]});
+ assert.equal(patched.context.drift_total,0);assert.equal(patched.executionProgress.patchAttempts,2);
+ await manager.run({action:'verify'});assert.equal(manager.status().active,null);
 });
 
 test('exhausted full revisions advertise the small repair tool and return implementation context',async()=>{
