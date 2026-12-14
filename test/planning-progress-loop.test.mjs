@@ -7,12 +7,13 @@ import {createWorkflow} from '../lib/workflow.mjs';
 import {installPlanning} from '../extensions/planning/planning.mjs';
 async function visible(hooks,active){const payload={tools:active.map(name=>({type:'function',function:{name}}))};return ((await hooks.before_provider_request({payload}))??payload).tools.map(t=>t.function.name);}
 
-async function fixture(){
+async function fixture({runCheck}={}){
  const work=tempDir('ab-bounded-loop-');
  // Keep private host state outside the project snapshot.
  const host=tempDir('ab-bounded-host-');
- const make=()=>createWorkflow({work,stateFile:join(host,'state.json'),requireRoadmap:true,runCheck:async()=>({code:1,out:'1 failed\nAssertionError: expected answer 42',err:''})});
+ const make=()=>createWorkflow({work,stateFile:join(host,'state.json'),requireRoadmap:true,runCheck:runCheck??(async()=>({code:1,out:'1 failed\nAssertionError: expected answer 42',err:''}))});
  const manager=make();
+ mkdirSync(join(work,'validation'));writeFileSync(join(work,'validation','scenarios.py'),'# local format\nREQUIRED = ["id", "given", "when", "then"]\n');
  await manager.run({action:'roadmap',intent:'Implement the answer',items:['Answer']});
  await manager.run({action:'prepare',intent:'Implement the answer',tasks:[{title:'Answer',kind:'code',files:['answer.py','test_answer.py','missing.py','src/'],test_files:['test_answer.py'],done_when:'Answer equals 42',checks:[{argv:['pytest']}]}]});
  writeFileSync(join(work,'answer.py'),'def answer():\n    return 0\n');
@@ -141,4 +142,64 @@ test('a real resumed review supplies current source even with both old snapshots
  const resumed=make();const result=await resumed.run({action:'reconcile',request_id:resumed.status().review.request_id,decision:'continue',summary:'Resume the same unfinished implementation with its actual source'});
  assert.ok(result.context.files.some(f=>f.path==='answer.py'&&f.content.includes('return 0')));assert.equal(result.executionProgress.calls,8);assert.equal(result.executionProgress.contextReads,2);assert.equal(result.forceEdit,true);
  await assert.rejects(resumed.run({action:'reconcile',request_id:result.review.request_id,decision:'continue',summary:'Polling must not supply another snapshot'}),/No user request/);await assert.rejects(resumed.run({action:'task_context'}),/allowance exhausted/);
+});
+
+test('recovery native read admits validation dependencies without write scope or unbounded discovery',async()=>{
+ const {work,manager,make,stateFile}=await fixture();
+ writeFileSync(join(work,'validation','scenarios.py'),'# local format\nREQUIRED = ["id", "given", "when", "then"]\n');
+ for(let i=0;i<8;i++)await manager.run({action:'progress',discovery:true});
+ await manager.run({action:'task_context'});await manager.run({action:'task_context'});
+ const before=JSON.parse(readFileSync(stateFile,'utf8')).tasks[0].baseline;
+ const hooks={},tools=[];let active=['read','write','edit','bash','plan'],ordinary=0;
+ installPlanning({on:(n,f)=>hooks[n]=f,registerTool:t=>tools.push(t),getActiveTools:()=>active,setActiveTools:n=>active=n},{cwd:work,env:{AGENTBOX_PLAN_SOCKET:'fixture'},read:{name:'read',description:'Read file',parameters:{type:'object',properties:{path:{type:'string'}}},execute:async()=>{ordinary++;return {content:[]};}},ask:async req=>{try{return {ok:true,result:await manager.run(req)};}catch(e){return {ok:false,error:e.message};}}});
+ await hooks.before_agent_start({systemPrompt:''});
+ assert.ok((await visible(hooks,active)).includes('read'));assert.ok(!(await visible(hooks,active)).includes('bash'));
+ const input={path:join(work,'validation/scenarios.py')};assert.equal(await hooks.tool_call({toolName:'read',input}),undefined);
+ const result=await tools.find(t=>t.name==='read').execute('read',input);await hooks.tool_result({toolName:'read',content:result.content});
+ assert.equal(result.isError,undefined,JSON.stringify(result));assert.match(result.content[0].text,/\n# local format\nREQUIRED/);assert.equal(ordinary,0);
+ assert.equal(manager.status().executionProgress.calls,8);assert.equal(manager.status().executionProgress.contextReads,2);assert.equal(manager.status().executionProgress.targetedReads,1);
+ const rejected=await hooks.tool_call({toolName:'write',input:{path:'probe.py',content:'"""probe"""'}});assert.match(rejected.reason,/outside the active task scope/);assert.doesNotMatch(rejected.reason,/80/);
+ assert.equal(await hooks.tool_call({toolName:'write',input:{path:'answer.py',content:'pass\n'}}),undefined);
+ // A permitted/no-op tool call alone does not reset any persisted budgets.
+ await hooks.tool_result({toolName:'write',content:[]});assert.equal(manager.status().executionProgress.targetedReads,1);
+ const resumed=make();await resumed.run({action:'reconcile',request_id:resumed.status().review.request_id,decision:'continue',summary:'Same request'});
+ assert.equal(resumed.status().executionProgress.targetedReads,1);assert.deepEqual(JSON.parse(readFileSync(stateFile,'utf8')).tasks[0].baseline,before);
+});
+
+test('bounded dependency reads enforce text, path, chunk and persistent character limits',async()=>{
+ const {work,manager,make}=await fixture();
+ writeFileSync(join(work,'validation','large.py'),Array.from({length:600},(_,i)=>String(i).padEnd(100,'x')).join('\n'));
+ writeFileSync(join(work,'binary.bin'),'abc\0def');const outside=tempDir('ab-read-outside-');writeFileSync(join(outside,'secret'),'SECRET');symlinkSync(join(outside,'secret'),join(work,'escape'));
+ mkdirSync(join(work,'.git'));writeFileSync(join(work,'.git','secret'),'HIDDEN');symlinkSync(join(work,'.git','secret'),join(work,'internal-escape'));
+ for(let i=0;i<8;i++)await manager.run({action:'progress',discovery:true});
+ for(const path of ['../secret','escape','internal-escape','binary.bin','validation/'])await assert.rejects(manager.run({action:'task_read',path}));
+ assert.equal(manager.status().executionProgress.targetedReads,0);
+ const first=await manager.run({action:'task_read',path:'validation/large.py',offset:2,limit:2});assert.match(first.read.content,/^1x/);assert.equal(first.read.nextOffset,4);
+ const again=await manager.run({action:'task_read',path:'validation/large.py',offset:2,limit:2});assert.equal(again.read.reusedAllowance,true);assert.equal(manager.status().executionProgress.targetedReads,1);
+ for(const offset of [4,204,404]){const r=await manager.run({action:'task_read',path:'validation/large.py',offset});assert.ok(r.read.content.length<=12000);}
+ const state=manager.status().executionProgress;assert.ok(state.targetedChars<=32000);assert.equal(state.calls,8);
+ // A remainder shorter than one line is a bounded failure, never another full chunk.
+ await assert.rejects(manager.run({action:'task_read',path:'validation/large.py',offset:10}),/allowance/);
+ const resumed=make();await resumed.run({action:'reconcile',request_id:resumed.status().review.request_id,decision:'continue',summary:'Same request'});assert.equal(resumed.status().executionProgress.targetedChars,state.targetedChars);
+ // Cached admission cannot return more bytes after other reads consume the allowance.
+ const replay=await resumed.run({action:'task_read',path:'validation/large.py',offset:2,limit:2});assert.equal(replay.read.content,first.read.content);
+ writeFileSync(join(work,'answer.py'),'pass\n');await resumed.run({action:'progress'});assert.equal(resumed.status().executionProgress.targetedReads,0);assert.equal(resumed.status().executionProgress.checkDue,true);
+});
+
+test('bounded reads retain source-repair/checkDue latches and enforce eight admissions across restarts',async()=>{
+ const {work,manager,make}=await fixture({runCheck:async()=>({code:1,out:'ImportError: cannot import name answer from answer\nRan 1 test',err:''})});
+ await assert.rejects(manager.run({action:'red'}),/ImportError/);
+ assert.equal(manager.status().executionProgress.checkRepair,true);assert.equal(manager.status().executionProgress.calls,0);
+ await manager.run({action:'task_read',path:'validation/scenarios.py',limit:1});
+ assert.equal(manager.status().executionProgress.checkRepair,true);
+ for(let limit=2;limit<=8;limit++)await manager.run({action:'task_read',path:'validation/scenarios.py',limit});
+ assert.equal(manager.status().executionProgress.targetedReads,8);
+ await assert.rejects(manager.run({action:'task_read',path:'answer.py'}),/allowance exhausted/);
+ const resumed=make();await assert.rejects(resumed.run({action:'task_read',path:'answer.py'}),/reconciliation/);
+ await resumed.run({action:'reconcile',request_id:resumed.status().review.request_id,decision:'continue',summary:'Same task'});
+ assert.equal(resumed.status().executionProgress.targetedReads,8);await assert.rejects(resumed.run({action:'task_read',path:'answer.py'}),/allowance exhausted/);
+ writeFileSync(join(work,'answer.py'),'pass\n');await resumed.run({action:'progress'});
+ assert.equal(resumed.status().executionProgress.checkDue,true);
+ await resumed.run({action:'task_read',path:'validation/scenarios.py'});
+ assert.equal(resumed.status().executionProgress.checkDue,true);assert.equal(resumed.status().executionProgress.calls,0);
 });

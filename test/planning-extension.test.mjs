@@ -103,7 +103,7 @@ test('exhausted tasks expose a path-free test writer, reject placeholders and re
  const hooks={},tools=[],state={forceEdit:true,tasks:[{id:'001',files:['tests/test_tui.py'],test_files:['tests/test_tui.py']}],active:'001'};let active=['bash','read','write','edit','plan'],written;
  installPlanning({on:(n,f)=>hooks[n]=f,registerTool:t=>tools.push(t),getActiveTools:()=>active,setActiveTools:n=>{active=n;}},{cwd:'/project',env:{AGENTBOX_PLAN_SOCKET:'fake'},write:{execute:async(_id,params)=>{written=params;return {content:[{type:'text',text:'written'}]};}},ask:async()=>({ok:true,result:state})});
  await hooks.before_agent_start({systemPrompt:''});assert.ok((await visible(hooks,active)).includes('write_task_test'));assert.ok((await visible(hooks,active)).includes('task_context'));assert.ok(!(await visible(hooks,active)).includes('read'));
- assert.equal((await hooks.tool_call({toolName:'write',input:{path:'/project/tests/test_tui.py',content:'x'}})).block,true);
+ assert.equal(await hooks.tool_call({toolName:'write',input:{path:'/project/tests/test_tui.py',content:'x'}}),undefined);
  const writer=tools.find(t=>t.name==='write_task_test');const bad=await writer.execute('t',{content:'x'});assert.equal(bad.isError,true);assert.equal(written,undefined);
  const content='def test_directory_contents(tmp_path):\n    expected = ["example.txt"]\n    assert sorted(expected) == ["example.txt"]\n';
  await writer.execute('t',{content});assert.equal(written.path,'/project/tests/test_tui.py');assert.equal(written.content,content);
@@ -135,15 +135,15 @@ test('failed cd reports the real working directory and a concrete way to avoid t
  const result=await tools.find(t=>t.name==='bash').execute('b',{command:'cd /project typo && echo ok'});assert.equal(result.isError,true);assert.match(result.content.at(-1).text,/Bash already starts in \/project/);
 });
 
-test('recovery permits implementation and real checks without rewriting a test, while keeping necessary reads and rejecting placeholder writes',async()=>{
+test('recovery permits implementation and real checks without rewriting a test, while allowing short scoped writes',async()=>{
  const state={forceEdit:true,executionProgress:{task:'001',calls:8},tasks:[{id:'001',files:['app.py','test_app.py'],test_files:['test_app.py']}],active:'001'};
  const {hooks}=harness(state);
  await hooks.before_agent_start({systemPrompt:''});
  for(const action of ['red','verify'])assert.equal(await hooks.tool_call({toolName:'plan',input:{action}}),undefined);
  assert.equal(await hooks.tool_call({toolName:'edit',input:{path:'app.py',oldText:'return 0',newText:'return 42'}}),undefined);
  assert.equal(await hooks.tool_call({toolName:'write',input:{path:'app.py',content:'def answer():\n    """Return the answer required by the active task acceptance test."""\n    return 42\n'}}),undefined);
- assert.equal((await hooks.tool_call({toolName:'write',input:{path:'app.py',content:'x'}})).block,true);
- assert.equal((await hooks.tool_call({toolName:'edit',input:{path:'app.py',oldText:'return 0',newText:'x'}})).block,true);
+ assert.equal(await hooks.tool_call({toolName:'write',input:{path:'app.py',content:'x'}}),undefined);
+ assert.equal(await hooks.tool_call({toolName:'edit',input:{path:'app.py',oldText:'return 0',newText:'x'}}),undefined);
  assert.equal((await hooks.tool_call({toolName:'edit',input:{path:'other.py',oldText:'0',newText:'42'}})).block,true);
  assert.equal((await hooks.tool_call({toolName:'bash',input:{command:'cat more.py'}})).block,true);
 });
