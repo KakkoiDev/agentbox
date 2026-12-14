@@ -150,6 +150,6 @@ test('rejected red bounds diagnostics for every check and preserves persisted ta
   for(let i=0;i<8;i++){assert.ok(e.message.includes('SyntaxError: CHECK_'+i));assert.ok(e.message.includes('Check '+(i+1)+':'));}
   return true;
  });
- const after=JSON.parse(readFileSync(stateFile,'utf8'));assert.ok(after.executionProgress.checkRepair);delete after.executionProgress.checkRepair;delete after.tasks[0].redAttemptedFingerprint;assert.deepEqual(after,JSON.parse(before),'invalid red can record repair state but cannot refresh budgets, create a specification blocker, change baseline or record red');
+ const after=JSON.parse(readFileSync(stateFile,'utf8'));assert.ok(after.executionProgress.checkRepair);delete after.executionProgress.checkRepair;assert.equal(after.executionProgress.repairFailure.code,2);assert.ok(after.executionProgress.repairFailure.out.length<=5000);assert.match(after.executionProgress.repairFailure.err,/SyntaxError: CHECK_0/);delete after.executionProgress.repairFailure;delete after.tasks[0].redAttemptedFingerprint;assert.deepEqual(after,JSON.parse(before),'invalid red can record repair state but cannot refresh budgets, create a specification blocker, change baseline or record red');
  assert.equal(events.at(-1).event,'task_red_rejected');assert.equal(events.at(-1).data.results.length,8);
 });

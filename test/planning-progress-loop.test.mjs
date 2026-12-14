@@ -203,3 +203,36 @@ test('bounded reads retain source-repair/checkDue latches and enforce eight admi
  await resumed.run({action:'task_read',path:'validation/scenarios.py'});
  assert.equal(resumed.status().executionProgress.checkDue,true);assert.equal(resumed.status().executionProgress.calls,0);
 });
+
+test('syntax recovery persists the exact scoped failure and nearby source, then clears it on a real edit',async()=>{
+ let result;
+ const f=await fixture({runCheck:async()=>result});
+ const {work,manager,make,stateFile}=f;
+ writeFileSync(join(work,'answer.py'),'class App:\n    def down(self) self.entries:\n        pass\n');await manager.run({action:'progress'});
+ result={code:2,out:'File "'+join(work,'answer.py')+'", line 2\n  def down(self) self.entries:\nSyntaxError: expected \':\'\n',err:''};
+ await assert.rejects(manager.run({action:'red'}),/SyntaxError/);
+ for(let i=0;i<8;i++)await manager.run({action:'progress',discovery:true});await manager.run({action:'task_context'});await manager.run({action:'task_context'});
+ const before=JSON.parse(readFileSync(stateFile,'utf8')).tasks[0].baseline;
+ const focus=manager.status().executionProgress.repair;assert.equal(focus.path,'answer.py');assert.equal(focus.line,2);assert.match(focus.source,/def down\(self\) self.entries:/);assert.equal(focus.error,"SyntaxError: expected ':'");
+ const resumed=make();await resumed.run({action:'reconcile',request_id:resumed.status().review.request_id,decision:'continue',summary:'Resume unchanged task'});
+ assert.deepEqual(resumed.status().executionProgress.repair,focus);assert.equal(resumed.status().executionProgress.contextReads,2);assert.equal(resumed.status().executionProgress.calls,8);
+ const hooks={},tools=[];let active=['read','write','edit','bash','plan'];
+ installPlanning({on:(n,f)=>hooks[n]=f,registerTool:t=>tools.push(t),getActiveTools:()=>active,setActiveTools:n=>active=n},{cwd:work,env:{AGENTBOX_PLAN_SOCKET:'fixture'},ask:async req=>{try{return {ok:true,result:await resumed.run(req)};}catch(e){return {ok:false,error:e.message};}}});
+ const start=await hooks.before_agent_start({systemPrompt:'Base'});
+ const payload={messages:[{role:'developer',content:start.systemPrompt}],tools:active.map(name=>({type:'function',function:{name,parameters:{type:'object',properties:{path:{type:'string'}}}}}))};
+ const refreshed=await hooks.before_provider_request({payload});assert.deepEqual(refreshed.tools.map(t=>t.function.name).sort(),['edit','write']);for(const tool of refreshed.tools)assert.deepEqual(tool.function.parameters.properties.path.enum,['answer.py']);assert.match(refreshed.messages[0].content,/NEXT: Fix answer.py:2 now: SyntaxError/);assert.match(refreshed.messages[0].content,/\n    def down\(self\) self.entries:/);
+ const blocked=await hooks.tool_call({toolName:'write',input:{path:join(work,'.venv/lib/textual/binding.py'),content:'x'}});
+ assert.equal(blocked.block,true);assert.match(blocked.reason,/This write call changes files/);assert.match(blocked.reason,/Fix answer.py:2 now/);assert.match(blocked.reason,/task_patch is unavailable/);
+ assert.equal((await hooks.tool_call({toolName:'write_task_test',input:{content:'def test_probe(): assert True'}})).block,true);
+ assert.equal(await hooks.tool_call({toolName:'edit',input:{path:'answer.py',oldText:'def down(self) self.entries:',newText:'def down(self):'}}),undefined);
+ writeFileSync(join(work,'answer.py'),'class App:\n    def down(self):\n        pass\n');await hooks.tool_result({toolName:'edit',content:[]});
+ assert.equal(resumed.status().executionProgress.repair,null);assert.ok((await visible(hooks,active)).includes('task_check'));assert.equal(resumed.status().executionProgress.checkDue,true);assert.deepEqual(JSON.parse(readFileSync(stateFile,'utf8')).tasks[0].baseline,before);
+});
+
+test('failure focus never attributes external syntax or missing-name imports to an earlier scoped test frame',async()=>{
+ let out='';const {work,manager}=await fixture({runCheck:async()=>({code:2,out,err:''})});
+ out='File "'+join(work,'test_answer.py')+'", line 1\nFile "/external/site-packages/vendor.py", line 4\nSyntaxError: invalid syntax';
+ await assert.rejects(manager.run({action:'red'}));assert.equal(manager.status().executionProgress.repair.path,undefined);
+ out='File "'+join(work,'test_answer.py')+'", line 1\nImportError: cannot import name answer from answer';
+ await assert.rejects(manager.run({action:'red'}));assert.equal(manager.status().executionProgress.repair.path,undefined);assert.match(manager.status().executionProgress.repair.diagnostic,/ImportError/);
+});
