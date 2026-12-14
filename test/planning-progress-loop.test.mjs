@@ -108,9 +108,9 @@ test('resuming an exhausted task automatically supplies source once and retains 
  assert.equal(result.isError,undefined);
  assert.match(result.content[0].text,/CURRENT SCOPED SOURCE OVERVIEW/);
  assert.match(result.content[0].text,/return 0/);
- assert.equal(make().status().executionProgress.contextReads,1);
+ assert.equal(make().status().executionProgress.contextReads,0,'reconciliation supplies its snapshot without resetting or consuming discovery allowances');
  const again=await reconcile();assert.doesNotMatch(again.content[0].text,/CURRENT SCOPED SOURCE OVERVIEW/);
- assert.equal(make().status().executionProgress.contextReads,1);
+ assert.equal(make().status().executionProgress.contextReads,0,'reconciliation supplies its snapshot without resetting or consuming discovery allowances');
 });
 
 test('forced implementation edits cannot buy another discovery window until a real check executes',async()=>{
@@ -134,4 +134,11 @@ test('task_context accepts an absolute in-workspace file without losing its prio
  const hooks={},tools=[];installPlanning({on:(n,f)=>hooks[n]=f,registerTool:t=>tools.push(t)},{cwd:work,env:{AGENTBOX_PLAN_SOCKET:'fixture'},ask:async req=>{try{return {ok:true,result:await manager.run(req)}}catch(e){return {ok:false,error:e.message}}}});
  await hooks.before_agent_start({systemPrompt:''});const result=await tools.find(t=>t.name==='task_context').execute('c',{path:join(work,'answer.py'),offset:4});
  const data=JSON.parse(result.content[0].text);assert.equal(data.warning,undefined);assert.equal(data.files[0].path,'answer.py');assert.equal(data.files[0].offset,4);
+});
+
+test('a real resumed review supplies current source even with both old snapshots spent',async()=>{
+ const {manager,make}=await fixture();for(let i=0;i<8;i++)await manager.run({action:'progress',discovery:true});await manager.run({action:'task_context'});await manager.run({action:'task_context'});
+ const resumed=make();const result=await resumed.run({action:'reconcile',request_id:resumed.status().review.request_id,decision:'continue',summary:'Resume the same unfinished implementation with its actual source'});
+ assert.ok(result.context.files.some(f=>f.path==='answer.py'&&f.content.includes('return 0')));assert.equal(result.executionProgress.calls,8);assert.equal(result.executionProgress.contextReads,2);assert.equal(result.forceEdit,true);
+ await assert.rejects(resumed.run({action:'reconcile',request_id:result.review.request_id,decision:'continue',summary:'Polling must not supply another snapshot'}),/No user request/);await assert.rejects(resumed.run({action:'task_context'}),/allowance exhausted/);
 });
