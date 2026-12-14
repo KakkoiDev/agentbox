@@ -65,7 +65,7 @@ export function installPlanning(pi,{env=process.env,cwd=process.cwd(),bash,write
    let desired=state.needsReview?implementationTools.filter(name=>name==="plan"||state.online&&!state.reviewResearch?.ready&&!state.reviewResearch?.exhausted&&["web_search","web_fetch"].includes(name)):
     state.needsRoadmap||state.needsBrief?["plan"]:
     revisionRequired?[...(boundedRead()?["read"]:[]),"task_patch",...((state.executionProgress?.revisionAttempts??0)<3?["task_replan"]:[]),...((state.executionProgress?.contextReads??0)<2?["task_context"]:[])]:
-    sourceTarget()?implementationTools.filter(name=>["edit","write","task_edit"].includes(name)):
+    sourceTarget()?implementationTools.filter(name=>["edit","write","task_edit"].includes(name)&&!(name==="task_edit"&&checkpoint?.recovery?.repairMode==="native")):
     implementing?[...implementationTools.filter(name=>name!=="plan"&&name!=="task_check"&&name!=="task_context"&&name!=="task_replan"&&name!=="task_patch"&&(!state.forceEdit||name==="read"&&boundedRead()||!READ.has(name)&&!["bash","agent_task"].includes(name))),...(!awaitingEdit()?["task_check"]:[]),...(state.forceEdit&&(state.executionProgress?.contextReads??0)<2?["task_context"]:[])]:implementationTools.filter(name=>!["task_check","task_context","task_replan","task_patch"].includes(name));
    desired=desired.filter(name=>name!=="task_edit"||!!checkpoint);
    const key=JSON.stringify(desired);
@@ -273,7 +273,7 @@ export function installPlanning(pi,{env=process.env,cwd=process.cwd(),bash,write
  });
  on("tool_call",async (event,ctx)=>{
   if(halted)return stop(ctx,"Repeated tool loop stopped normally; work remains incomplete. Send a new instruction with a changed approach to retry.");
-  if(sourceTarget()&&!["edit","write","task_edit"].includes(event.toolName))return deny(ctx,repairInstruction());
+  if(sourceTarget()&&(!["edit","write","task_edit"].includes(event.toolName)||event.toolName==="task_edit"&&checkpoint?.recovery?.repairMode==="native"))return deny(ctx,repairInstruction());
   if(revisionRequired&&!(event.toolName==="read"&&boundedRead())&&!["task_patch","task_replan","task_context"].includes(event.toolName))return deny(ctx,"A verified specification blocker prevents this check. Use task_patch with include_files and test_files to repair the active task; task_context supplies current files and outside-scope drift. Repeating red/status cannot repair scope.");
   if(canImplement()&&awaitingEdit()&&(event.toolName==="task_check"||event.toolName==="plan"&&["red","verify"].includes(event.input?.action)))return deny(ctx,"These unchanged files already have a check result requiring an edit. Fix the reported source/test error or implement the recorded red with scoped edit/write; checks return after an artifact changes. Do not repeat red or verify without an edit.");
   const signature=JSON.stringify([event.toolName,event.input]);
