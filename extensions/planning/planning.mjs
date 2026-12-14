@@ -5,6 +5,8 @@ export function installPlanning(pi,{env=process.env,cwd=process.cwd(),bash,write
  if(!env.AGENTBOX_PLAN_SOCKET)return;
  let state,continuations=0,lastCall="",repeats=0,denials=0,halted=false,pendingUserInput=false,recordedInput,implementationTools,closed=false,lastLoadout,implementing=false,planningCalls=0,lastFailure="",visibleTools,revisionRequired=false;
  const reviewResearchCalls=new Set();
+ let pendingCheck;
+ const awaitingEdit=()=>state?.tasks?.find(t=>t.id===state.active)?.red?.awaitingEdit===true;
  const lifetime=new AbortController();
  const stale=e=>String(e?.message??e).startsWith("This extension ctx is stale after session replacement or reload.");
  const close=()=>{closed=true;lifetime.abort();};
@@ -32,7 +34,7 @@ export function installPlanning(pi,{env=process.env,cwd=process.cwd(),bash,write
    const desired=state.needsReview?implementationTools.filter(name=>name==="plan"||state.online&&!state.reviewResearch?.ready&&!state.reviewResearch?.exhausted&&["web_search","web_fetch"].includes(name)):
     state.needsRoadmap||state.needsBrief?["plan"]:
     revisionRequired?["task_patch",...((state.executionProgress?.revisionAttempts??0)<3?["task_replan"]:[]),...((state.executionProgress?.contextReads??0)<2?["task_context"]:[])]:
-    implementing?[...implementationTools.filter(name=>name!=="plan"&&name!=="task_check"&&name!=="task_context"&&name!=="task_replan"&&name!=="task_patch"&&(!state.forceEdit||!READ.has(name)&&!["bash","agent_task"].includes(name))),"task_check",...(state.forceEdit&&(state.executionProgress?.contextReads??0)<2?["task_context"]:[])]:implementationTools.filter(name=>!["task_check","task_context","task_replan","task_patch"].includes(name));
+    implementing?[...implementationTools.filter(name=>name!=="plan"&&name!=="task_check"&&name!=="task_context"&&name!=="task_replan"&&name!=="task_patch"&&(!state.forceEdit||!READ.has(name)&&!["bash","agent_task"].includes(name))),...(!awaitingEdit()?["task_check"]:[]),...(state.forceEdit&&(state.executionProgress?.contextReads??0)<2?["task_context"]:[])]:implementationTools.filter(name=>!["task_check","task_context","task_replan","task_patch"].includes(name));
    const key=JSON.stringify(desired);
    if(key!==lastLoadout){
     // Keep callable tools registered so stale calls reach tool_call guards rather than bypassing them as unknown tools.
@@ -87,14 +89,19 @@ export function installPlanning(pi,{env=process.env,cwd=process.cwd(),bash,write
  const canImplement=()=>state?.active&&!state.needsReview&&!state.needsRoadmap&&!state.needsBrief&&!state.clarification?.waiting;
  const implementationNote=()=>"Implementation mode: stop polling plan status. Use task_context for current scoped files when discovery is exhausted; otherwise use targeted read/bash, then scoped edit/write. Run task_check (action red or verify) for the real checks. Active task: "+JSON.stringify(state.tasks?.find(t=>t.id===state.active))+". Workspace: "+cwd+(lastFailure?". Last check blocker: "+lastFailure:"");
  const enterImplementation=()=>{implementing=true;planningCalls=0;loadout();};
- const checkTask=async(action,signal,ctx)=>{
+ const checkTask=(action,signal,ctx)=>{
+  if(pendingCheck){if(pendingCheck.action===action)return pendingCheck.promise;return Promise.resolve({isError:true,content:[{type:"text",text:"A task check is already running. Wait for its result before choosing another check or editing."}]});}
+  const promise=runTaskCheck(action,signal,ctx);pendingCheck={action,promise};
+  void promise.finally(()=>{if(pendingCheck?.promise===promise)pendingCheck=undefined;}).catch(()=>{});return promise;
+ };
+ const runTaskCheck=async(action,signal,ctx)=>{
   const task=state?.tasks?.find(t=>t.id===state.active);
   const legacy=action==="red"&&task?.tdd===false?"Legacy acceptance-only task: running declared verification, not recording red evidence.\n":"";
   if(legacy)action="verify";
   try{
    const result=await request({action},signal);
    lastFailure="";planningCalls=0;
-   return {content:[{type:"text",text:legacy+JSON.stringify(result)+"\nNEXT: "+result.nextAction}]};
+   return {content:[{type:"text",text:legacy+JSON.stringify({...result,context:undefined})+"\nNEXT: "+result.nextAction+(result.context?"\nCURRENT SOURCE FOR IMPLEMENTATION:\n"+JSON.stringify(result.context):"")}]};
   }catch(e){
    if(closed)throw e;
    lastFailure=e.message;
@@ -145,6 +152,7 @@ export function installPlanning(pi,{env=process.env,cwd=process.cwd(),bash,write
  pi.registerTool({name:"plan",label:"Plan and verify",description:"If a roadmap already exists or a user request changed, use reconcile first: compare specs and progress, continue unchanged or update unfinished tasks and append new tasks while preserving completed history. For a new project start with roadmap: intent and items (todo titles). Resolve material questions with brief/clarify, then prepare one task per todo. Once prepared, start immediately: failing behavior test, plan red, implement, plan verify for green, next task. Do not remain in exploration after task preparation. Status/revise preserve completed work; advancement requires real checks and publication.",
   parameters:{type:"object",properties:{action:{type:"string",enum:["reconcile","roadmap","brief","clarify","status","prepare","propose","revise","red","verify"]},request_id:{type:"string",description:"Current review.request_id from plan status"},decision:{type:"string",enum:["continue","update","import"]},summary:{type:"string",description:"Compare the latest request with existing specs and actual progress; explain retained, changed and added work"},items:{type:"array",items:{type:"string"},description:"Roadmap todo titles; during reconcile only before task preparation"},user_flow:{type:"string"},success:{type:"string"},assumptions:{type:"array",items:{type:"string"}},questions:{type:"array",minItems:0,maxItems:3,items:{type:"string"}},intent:{type:"string"},tasks:{type:"array",items:taskSchema,description:"For reconcile: NEW tasks only, appended to the existing roadmap"},updates:{type:"array",items:taskSchema,description:"For reconcile: full replacement specs for named unfinished task IDs only; completed tasks cannot be rewritten"}},required:["action"]},
   async execute(_id,params,signal){try{let result=await request(params,signal);
+   if(params.action==="reconcile")result=await request({action:"progress",discovery:false},signal);
    let overview;
    if(params.action==="reconcile"&&result.forceEdit&&(result.executionProgress?.contextReads??0)===0){
     result=await request({action:"task_context"},signal);overview=result.context;
@@ -166,6 +174,7 @@ export function installPlanning(pi,{env=process.env,cwd=process.cwd(),bash,write
  on("tool_call",async (event,ctx)=>{
   if(halted)return stop(ctx,"Repeated tool loop stopped normally; work remains incomplete. Send a new instruction with a changed approach to retry.");
   if(revisionRequired&&!["task_patch","task_replan","task_context"].includes(event.toolName))return deny(ctx,"A verified specification blocker prevents this check. Use task_patch with include_files and test_files to repair the active task; task_context supplies current files and outside-scope drift. Repeating red/status cannot repair scope.");
+  if(canImplement()&&awaitingEdit()&&(event.toolName==="task_check"||event.toolName==="plan"&&["red","verify"].includes(event.input?.action)))return deny(ctx,"Red is already recorded for these unchanged files. Implement with a scoped edit/write now; checks return after an artifact changes. Do not repeat red or verify without an edit.");
   const signature=JSON.stringify([event.toolName,event.input]);
   repeats=signature===lastCall?repeats+1:1;lastCall=signature;
   if(repeats>=4&&!(event.toolName==="plan"&&canImplement()&&repeats<6))return stop(ctx,"Repeated tool loop stopped normally: the same call kept repeating without progress. Work remains incomplete; change approach before retrying.");

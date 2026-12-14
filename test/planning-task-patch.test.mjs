@@ -12,7 +12,7 @@ import {serveDelegation} from '../lib/delegation.mjs';
 
 async function fixture(){
  const work=tempDir('ab-targeted-repair-'),host=tempDir('ab-targeted-host-'),stateFile=join(host,'state.json');
- const make=()=>createWorkflow({work,stateFile,requireRoadmap:true,runCheck:(argv,signal)=>runProcess(argv[0],argv.slice(1),work,{signal})});
+ let checksRun=0;const make=()=>createWorkflow({work,stateFile,requireRoadmap:true,runCheck:(argv,signal)=>{checksRun++;return runProcess(argv[0],argv.slice(1),work,{signal});}});
  const manager=make();
  writeFileSync(join(work,'answer.txt'),'INITIAL');
  writeFileSync(join(work,'answer.test.mjs'),"import {test} from 'node:test';import assert from 'node:assert/strict';import {readFileSync} from 'node:fs';test('exact answer',()=>assert.equal(readFileSync('answer.txt','utf8'),'READY'));\n");
@@ -23,7 +23,7 @@ async function fixture(){
  for(let i=0;i<8;i++)await manager.run({action:'progress',discovery:true});
  await assert.rejects(manager.run({action:'red'}),/Changes outside/);
  for(let i=0;i<3;i++)await assert.rejects(manager.run({action:'task_revise',task:{}}));
- return {work,stateFile,manager,make};
+ return {work,stateFile,manager,make,checksRun:()=>checksRun};
 }
 
 test('targeted scope repair survives exhausted full revisions and requires real red/edit/green',async()=>{
@@ -119,17 +119,19 @@ test('exhausted full revisions advertise the small repair tool and return implem
 });
 
 test('real Pi repairs exhausted full revisions with targeted scope then executes red/edit/green',{skip:spawnSync('which',['pi']).status!==0,timeout:20000},async()=>{
- const {manager,work}=await fixture(),root=tempDir('ab-patch-provider-'),agent=join(root,'pi');mkdirSync(agent);
+ const {manager,work,checksRun}=await fixture(),root=tempDir('ab-patch-provider-'),agent=join(root,'pi');mkdirSync(agent);
  const extension=join(root,'extension.ts');
  writeFileSync(extension,`export {default} from ${JSON.stringify(new URL('../extensions/planning/index.ts',import.meta.url).pathname)};`);
  let count=0,broker,server;const advertised=[];
- const steps=[{name:'plan',args:{action:'reconcile',decision:'continue',summary:'Resume unchanged task'}},{name:'task_patch',args:{include_files:['scratch.txt'],test_files:['answer.test.mjs']}},{name:'task_check',args:{action:'red'}},{name:'edit',args:{path:'answer.txt',oldText:'WRONG',newText:'READY'}},{name:'task_check',args:{action:'verify'}}];
+ const steps=[{name:'plan',args:{action:'reconcile',decision:'continue',summary:'Resume unchanged task'}},{name:'task_patch',args:{include_files:['scratch.txt'],test_files:['answer.test.mjs']}},{name:'task_check',args:{action:'red'}},{name:'task_check',args:{action:'red'}},{name:'edit',args:{path:'answer.txt',oldText:'WRONG',newText:'READY'}},{name:'task_check',args:{action:'verify'}}];
  try{
   broker=await serveDelegation(manager,join(root,'plan.sock'));
   server=createServer(async(req,res)=>{
    let body='';for await(const part of req)body+=part;const payload=JSON.parse(body);advertised.push(payload.tools.map(t=>t.function.name));
    const step=steps[count++];if(step?.name==='plan')step.args.request_id=manager.status().review.request_id;
-   const delta=step?{role:'assistant',tool_calls:[{index:0,id:'call'+count,type:'function',function:{name:step.name,arguments:JSON.stringify(step.args)}}]}:{role:'assistant',content:'Active answer verified; later task is outside this fixture.'};
+   const batch=step?[{index:0,id:'call'+count,type:'function',function:{name:step.name,arguments:JSON.stringify(step.args)}}]:[];
+   if(count===3)batch.push({...batch[0],index:1,id:'duplicate-red'});
+   const delta=step?{role:'assistant',tool_calls:batch}:{role:'assistant',content:'Active answer verified; later task is outside this fixture.'};
    const chunk=(delta,finish_reason)=>JSON.stringify({id:'chat'+count,object:'chat.completion.chunk',created:1,model:'fixture',choices:[{index:0,delta,finish_reason}]});
    res.writeHead(200,{'content-type':'text/event-stream'});res.end('data: '+chunk(delta,null)+'\n\ndata: '+chunk({},step?'tool_calls':'stop')+'\n\ndata: [DONE]\n\n');
   });await new Promise(r=>server.listen(0,'127.0.0.1',r));
@@ -137,9 +139,29 @@ test('real Pi repairs exhausted full revisions with targeted scope then executes
   const result=await runProcess('pi',['--model','fixture/fixture','-e',extension,'-p','Resume existing answer task.'],work,{timeout:12000,env:{...process.env,PI_CODING_AGENT_DIR:agent,AGENTBOX_PLAN_SOCKET:broker.socket}});
   assert.equal(result.code,0,result.out+'\n'+result.err);
   assert.ok(advertised[1].includes('task_patch'));assert.ok(!advertised[1].includes('task_replan'));
-  assert.ok(advertised[2].includes('task_check'));assert.ok(advertised[3].includes('edit'));
+  assert.ok(advertised[2].includes('task_check'));assert.ok(!advertised[3].includes('task_check'),'recorded red must require an edit');assert.ok(advertised[4].includes('edit'));assert.ok(!advertised[4].includes('task_check'));assert.ok(advertised[5].includes('task_check'));
+  assert.equal(checksRun(),2,'duplicate parallel red coalesces and stale red is blocked; only actual red and green execute');
+  assert.doesNotMatch(result.out+result.err,/A plan operation is already running/);
   assert.equal(manager.status().tasks[0].status,'done',result.out);assert.equal(manager.status().active,'002');
   assert.match(readFileSync(join(work,'.agentbox/plan/tasks/001.md'),'utf8'),/Exit 1; tests 1[\s\S]*Exit 0; tests 1/);
   assert.equal(readFileSync(join(work,'scratch.txt'),'utf8'),'preserve this existing change');
  }finally{await broker?.close();if(server)await new Promise(r=>server.close(r));}
+});
+
+
+test('observed red exposes only edits until an actual scoped artifact changes',async()=>{
+ const {manager,work}=await fixture(),hooks={},tools=[];let active=['read','edit','write','plan'];
+ installPlanning({on:(n,f)=>hooks[n]=f,registerTool:t=>tools.push(t),getActiveTools:()=>active,setActiveTools:n=>active=n},{cwd:work,env:{AGENTBOX_PLAN_SOCKET:'fixture'},ask:async req=>{try{return {ok:true,result:await manager.run(req)}}catch(e){return {ok:false,error:e.message}}}});
+ await hooks.before_agent_start({systemPrompt:''});
+ await tools.find(t=>t.name==='task_patch').execute('p',{include_files:['scratch.txt'],test_files:['answer.test.mjs']});
+ await tools.find(t=>t.name==='task_check').execute('r',{action:'red'});
+ assert.equal(manager.status().tasks[0].red.awaitingEdit,true);
+ const visible=async()=>{const p=await hooks.before_provider_request({payload:{tools:active.map(name=>({type:'function',function:{name}}))}});return p.tools.map(t=>t.function.name);};
+ assert.ok(!(await visible()).includes('task_check'));assert.ok((await visible()).includes('edit'));
+ assert.equal((await hooks.tool_call({toolName:'task_check',input:{action:'red'}})).block,true);
+ await manager.run({action:'status'});await manager.run({action:'progress',discovery:false});
+ assert.equal(manager.status().tasks[0].red.awaitingEdit,true,'polling cannot unlock repeated checks');
+ writeFileSync(join(work,'answer.txt'),'READY');await hooks.tool_result({toolName:'edit',content:[]});
+ assert.equal(manager.status().tasks[0].red.awaitingEdit,false);assert.ok((await visible()).includes('task_check'));
+ await tools.find(t=>t.name==='task_check').execute('v',{action:'verify'});assert.equal(manager.status().active,'002');
 });
