@@ -137,3 +137,19 @@ test('eight discovery calls without implementation force editing and restarts/st
  writeFileSync(join(work,'unrelated.txt'),'not implementation');await resumed.run({action:'progress',discovery:false});assert.equal(resumed.status().forceEdit,true);
  code(work,0);await resumed.run({action:'progress',discovery:false});assert.equal(resumed.status().forceEdit,false);assert.equal(resumed.status().executionProgress.calls,0);
 });
+
+test('rejected red bounds diagnostics for every check and preserves persisted task and recovery state',async()=>{
+ const events=[];
+ const {manager,work,stateFile}=fixture({requireRoadmap:true,onEvent:(event,data)=>events.push({event,data}),runCheck:async argv=>({code:2,out:'x'.repeat(20000),err:'SyntaxError: '+argv[1]})});
+ await manager.run({action:'roadmap',intent:'42',items:[task.title]});
+ await manager.run({action:'prepare',intent:'42',tasks:[{...task,test_files:['tests/answer.test.mjs'],checks:Array.from({length:8},(_,i)=>({argv:['runner','CHECK_'+i,'a'.repeat(6000)]}))}]});
+ code(work,0);for(let i=0;i<8;i++)await manager.run({action:'progress',discovery:true});
+ const before=readFileSync(stateFile,'utf8');
+ await assert.rejects(manager.run({action:'red'}),e=>{
+  assert.ok(e.message.length<8200);
+  for(let i=0;i<8;i++){assert.ok(e.message.includes('SyntaxError: CHECK_'+i));assert.ok(e.message.includes('Check '+(i+1)+':'));}
+  return true;
+ });
+ assert.equal(readFileSync(stateFile,'utf8'),before,'invalid red cannot refresh budgets, create a specification blocker, change baseline or record red');
+ assert.equal(events.at(-1).event,'task_red_rejected');assert.equal(events.at(-1).data.results.length,8);
+});

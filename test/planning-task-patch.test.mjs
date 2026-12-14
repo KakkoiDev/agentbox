@@ -118,19 +118,21 @@ test('exhausted full revisions advertise the small repair tool and return implem
  assert.equal(manager.status().executionProgress.contextReads,0,'mutation response does not reopen discovery or consume general snapshots');
 });
 
-test('real Pi repairs exhausted full revisions with targeted scope then executes red/edit/green',{skip:spawnSync('which',['pi']).status!==0,timeout:20000},async()=>{
+test('real Pi repairs scope, receives rejected-red diagnostics and executes red/edit/green',{skip:spawnSync('which',['pi']).status!==0,timeout:20000},async()=>{
  const {manager,work,checksRun}=await fixture(),root=tempDir('ab-patch-provider-'),agent=join(root,'pi');mkdirSync(agent);
  const extension=join(root,'extension.ts');
  writeFileSync(extension,`export {default} from ${JSON.stringify(new URL('../extensions/planning/index.ts',import.meta.url).pathname)};`);
  let count=0,broker,server;const advertised=[];
- const steps=[{name:'plan',args:{action:'reconcile',decision:'continue',summary:'Resume unchanged task'}},{name:'task_patch',args:{include_files:['scratch.txt'],test_files:['answer.test.mjs']}},{name:'task_check',args:{action:'red'}},{name:'task_check',args:{action:'red'}},{name:'edit',args:{path:'answer.txt',oldText:'WRONG',newText:'READY'}},{name:'task_check',args:{action:'verify'}}];
+ const originalTest=readFileSync(join(work,'answer.test.mjs'),'utf8'),syntaxDefect='\nconst ROOT = Path.resolve()..parent.parent;\n';
+ const steps=[{name:'plan',args:{action:'reconcile',decision:'continue',summary:'Resume unchanged task'}},{name:'task_patch',args:{include_files:['scratch.txt'],test_files:['answer.test.mjs']}},{name:'write',args:{path:'answer.test.mjs',content:originalTest+syntaxDefect}},{name:'task_check',args:{action:'red'}},{name:'edit',args:{path:'answer.test.mjs',oldText:syntaxDefect,newText:'\n'}},{name:'task_check',args:{action:'red'}},{name:'task_check',args:{action:'red'}},{name:'edit',args:{path:'answer.txt',oldText:'WRONG',newText:'READY'}},{name:'task_check',args:{action:'verify'}}];
  try{
   broker=await serveDelegation(manager,join(root,'plan.sock'));
   server=createServer(async(req,res)=>{
    let body='';for await(const part of req)body+=part;const payload=JSON.parse(body);advertised.push(payload.tools.map(t=>t.function.name));
+   if(count===4){assert.match(JSON.stringify(payload.messages),/SyntaxError: Unexpected token/,'actual diagnostic must reach the next provider request');assert.match(JSON.stringify(payload.messages),/answer\.test\.mjs/);assert.equal(manager.status().executionProgress.blocker,null);assert.equal(manager.status().tasks[0].red,null,'syntax failure cannot record red');assert.ok(advertised.at(-1).includes('edit'));}
    const step=steps[count++];if(step?.name==='plan')step.args.request_id=manager.status().review.request_id;
    const batch=step?[{index:0,id:'call'+count,type:'function',function:{name:step.name,arguments:JSON.stringify(step.args)}}]:[];
-   if(count===3)batch.push({...batch[0],index:1,id:'duplicate-red'});
+   if(count===4||count===6)batch.push({...batch[0],index:1,id:'duplicate-red'});
    const delta=step?{role:'assistant',tool_calls:batch}:{role:'assistant',content:'Active answer verified; later task is outside this fixture.'};
    const chunk=(delta,finish_reason)=>JSON.stringify({id:'chat'+count,object:'chat.completion.chunk',created:1,model:'fixture',choices:[{index:0,delta,finish_reason}]});
    res.writeHead(200,{'content-type':'text/event-stream'});res.end('data: '+chunk(delta,null)+'\n\ndata: '+chunk({},step?'tool_calls':'stop')+'\n\ndata: [DONE]\n\n');
@@ -139,8 +141,8 @@ test('real Pi repairs exhausted full revisions with targeted scope then executes
   const result=await runProcess('pi',['--model','fixture/fixture','-e',extension,'-p','Resume existing answer task.'],work,{timeout:12000,env:{...process.env,PI_CODING_AGENT_DIR:agent,AGENTBOX_PLAN_SOCKET:broker.socket}});
   assert.equal(result.code,0,result.out+'\n'+result.err);
   assert.ok(advertised[1].includes('task_patch'));assert.ok(!advertised[1].includes('task_replan'));
-  assert.ok(advertised[2].includes('task_check'));assert.ok(!advertised[3].includes('task_check'),'recorded red must require an edit');assert.ok(advertised[4].includes('edit'));assert.ok(!advertised[4].includes('task_check'));assert.ok(advertised[5].includes('task_check'));
-  assert.equal(checksRun(),2,'duplicate parallel red coalesces and stale red is blocked; only actual red and green execute');
+  assert.ok(advertised[2].includes('task_check'));assert.ok(advertised[3].includes('task_check'));assert.ok(advertised[5].includes('task_check'));assert.ok(!advertised[6].includes('task_check'),'recorded red must require an edit');assert.ok(advertised[7].includes('edit'));assert.ok(!advertised[7].includes('task_check'));assert.ok(advertised[8].includes('task_check'));
+  assert.equal(checksRun(),3,'parallel rejected and accepted reds coalesce; stale red is blocked; syntax, behavior red and green execute once each');
   assert.doesNotMatch(result.out+result.err,/A plan operation is already running/);
   assert.equal(manager.status().tasks[0].status,'done',result.out);assert.equal(manager.status().active,'002');
   assert.match(readFileSync(join(work,'.agentbox/plan/tasks/001.md'),'utf8'),/Exit 1; tests 1[\s\S]*Exit 0; tests 1/);
