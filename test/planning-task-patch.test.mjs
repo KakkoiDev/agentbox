@@ -123,7 +123,7 @@ test('real Pi repairs scope, receives rejected-red diagnostics and executes red/
  const extension=join(root,'extension.ts');
  writeFileSync(extension,`export {default} from ${JSON.stringify(new URL('../extensions/planning/index.ts',import.meta.url).pathname)};`);
  let count=0,broker,server;const advertised=[];
- const originalTest=readFileSync(join(work,'answer.test.mjs'),'utf8'),syntaxDefect='\nconst ROOT = Path.resolve()..parent.parent;\n';
+ const originalTest=readFileSync(join(work,'answer.test.mjs'),'utf8'),syntaxDefect='\n// task scope words in source are not a specification blocker\nconst ROOT = Path.resolve()..parent.parent;\n';
  const steps=[{name:'plan',args:{action:'reconcile',decision:'continue',summary:'Resume unchanged task',intent:'Accidental paraphrase',tasks:[{title:'Wrong title',kind:'code',done_when:'Different acceptance',files:['lost.py'],checks:[{argv:['false']}]}]}},{name:'task_patch',args:{include_files:['scratch.txt'],test_files:['answer.test.mjs']}},{name:'write',args:{path:'answer.test.mjs',content:originalTest+syntaxDefect}},{name:'task_check',args:{action:'red'}},{name:'edit',args:{path:'answer.test.mjs',oldText:syntaxDefect,newText:'\n'}},{name:'task_check',args:{action:'red'}},{name:'task_check',args:{action:'red'}},{name:'edit',args:{path:'answer.txt',oldText:'WRONG',newText:'READY'}},{name:'task_check',args:{action:'verify'}}];
  try{
   broker=await serveDelegation(manager,join(root,'plan.sock'));
@@ -186,7 +186,7 @@ test('syntax repair state survives restart and polling, delivers current source,
  const original=readFileSync(join(work,'answer.test.mjs'),'utf8');writeFileSync(join(work,'answer.test.mjs'),original+'\nconst bad = value..parent;\n');
  await assert.rejects(manager.run({action:'red'}),e=>/SyntaxError/.test(e.message)&&/CURRENT SOURCE TO REPAIR/.test(e.message)&&/value\.\.parent/.test(e.message));
  assert.equal(manager.status().executionProgress.checkRepair,true);assert.equal(manager.status().tasks[0].red,null);
- const resumed=make();await resumed.run({action:'reconcile',request_id:resumed.status().review.request_id,decision:'continue',summary:'Resume syntax repair'});
+ const resumed=make();const review=await resumed.run({action:'reconcile',request_id:resumed.status().review.request_id,decision:'continue',summary:'Resume syntax repair'});assert.ok(review.context.files.some(f=>f.content?.includes('value..parent')),'restart must supply actual repair source without reopening discovery');
  await resumed.run({action:'progress',discovery:false});assert.equal(resumed.status().executionProgress.checkRepair,true);assert.match(resumed.status().nextAction,/syntax error/);
  writeFileSync(join(work,'answer.test.mjs'),original);await resumed.run({action:'progress',discovery:false});assert.equal(resumed.status().executionProgress.checkRepair,false);
  await resumed.run({action:'red'});assert.equal(resumed.status().tasks[0].red.awaitingEdit,true);

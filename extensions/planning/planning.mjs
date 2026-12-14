@@ -52,7 +52,7 @@ export function installPlanning(pi,{env=process.env,cwd=process.cwd(),bash,write
   if(previousProgress&&(state.executionProgress?.task!==previousProgress.task||state.executionProgress.calls<previousProgress.calls)){denials=0;planningCalls=0;lastFailure="";}
   if(state.needsReview||state.needsRoadmap||state.needsBrief||!state.active)implementing=false;
   revisionRequired=state.executionProgress?.task===state.active&&!!state.executionProgress?.blocker&&canImplement();
-  if(state.forceEdit&&canImplement())implementing=true;
+  if((state.forceEdit||state.executionProgress?.checkRepair)&&canImplement())implementing=true;
   if(syncTools)loadout();
   if(["reconcile","roadmap","prepare","propose","revise","red","verify","task_revise","task_patch"].includes(params.action)){denials=0;planningCalls=0;}return state;
  };
@@ -123,7 +123,7 @@ export function installPlanning(pi,{env=process.env,cwd=process.cwd(),bash,write
    lastFailure=e.message;
    if(/SyntaxError/.test(lastFailure))await request({action:"status"},signal);
    // Scope/specification blockers need planning; ordinary failing tests need implementation.
-   if(/Changes outside active task scope|Code task checks executed no tests|explicit test|task.*scope/i.test(lastFailure)){
+   if(/Changes outside active task scope|Code task checks executed no tests|explicit test|task.*scope/i.test(lastFailure.split("\n",1)[0])){
     implementing=false;
     // Refresh the verified blocker persisted by the host; no repeated red check can repair scope.
     await request({action:"status"},signal);revisionRequired=true;
@@ -175,9 +175,9 @@ export function installPlanning(pi,{env=process.env,cwd=process.cwd(),bash,write
    const ignored=continuation?Object.keys(params).filter(k=>!["action","decision","request_id","summary"].includes(k)):[];
    const admitted=continuation?{action:params.action,decision:params.decision,request_id:params.request_id,summary:params.summary}:params;
    let result=await request(admitted,signal);
+   let overview=result.context;
    if(params.action==="reconcile")result=await request({action:"progress",discovery:false},signal);
-   let overview;
-   if(params.action==="reconcile"&&result.forceEdit&&(result.executionProgress?.contextReads??0)===0){
+   if(!overview&&params.action==="reconcile"&&result.forceEdit&&(result.executionProgress?.contextReads??0)===0){
     result=await request({action:"task_context"},signal);overview=result.context;
    }
    if(["brief","clarify"].includes(params.action)&&result.clarification?.waiting)pi.sendMessage?.({customType:"planning-questions",content:"Before I prepare the tasks:\n\n"+result.clarification.questions.map((q,i)=>`${i+1}. ${q}`).join("\n"),display:true},{triggerTurn:false});
