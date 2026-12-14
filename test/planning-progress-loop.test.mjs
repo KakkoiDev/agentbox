@@ -60,12 +60,12 @@ test('varied discovery cannot run for hundreds of calls: bounded overview and bl
  assert.equal(manager.status().executionProgress.replans,0);assert.equal(manager.status().executionProgress.contextReads,0);assert.equal(manager.status().forceEdit,false);
 });
 
-test('bounded task context rejects escapes and symlinks, caps content, and persists failed attempts',async()=>{
+test('bounded task context safely falls back for escapes, omits symlinks, caps content, and persists attempts',async()=>{
  const {work,manager,make}=await fixture();
  mkdirSync(join(work,'src'));const outside=tempDir('ab-context-outside-');writeFileSync(join(outside,'secret.py'),'DO_NOT_READ');
  symlinkSync(join(outside,'secret.py'),join(work,'src','link.py'));writeFileSync(join(work,'src','large.py'),'a'.repeat(50000));
  for(let i=0;i<8;i++)await manager.run({action:'progress',discovery:true});
- await assert.rejects(manager.run({action:'task_context',path:'../secret.py'}),/outside.*scope/);
+ const safe=await manager.run({action:'task_context',path:'../secret.py'});assert.match(safe.context.warning,/safe scoped overview/);assert.ok(safe.context.files.some(f=>f.path==='answer.py'));assert.doesNotMatch(JSON.stringify(safe.context),/DO_NOT_READ/);
  const result=await manager.run({action:'task_context'});
  assert.ok(result.context.files.some(f=>f.path==='src/link.py'&&f.omitted));
  assert.ok(result.context.files.reduce((n,f)=>n+(f.content?.length??0),0)<=18000);
@@ -76,9 +76,39 @@ test('bounded task context rejects escapes and symlinks, caps content, and persi
 
 test('old single-file context quotas migrate once to overview snapshots without reopening discovery',async()=>{
  const {manager,stateFile,make}=await fixture();for(let i=0;i<8;i++)await manager.run({action:'progress',discovery:true});
- const old=JSON.parse(readFileSync(stateFile,'utf8'));old.executionProgress.contextReads=2;old.executionProgress.replans=1;delete old.executionProgress.contextVersion;writeFileSync(stateFile,JSON.stringify(old));
+ const old=JSON.parse(readFileSync(stateFile,'utf8'));old.executionProgress.contextReads=2;old.executionProgress.replans=1;old.executionProgress.contextVersion=2;writeFileSync(stateFile,JSON.stringify(old));
  const fresh=make();await fresh.run({action:'reconcile',request_id:fresh.status().review.request_id,decision:'continue',summary:'Resume the same task with improved overview context.'});
  assert.equal(fresh.status().forceEdit,true);assert.equal(fresh.status().executionProgress.calls,8);assert.equal(fresh.status().executionProgress.replans,1);assert.equal(fresh.status().executionProgress.contextReads,0);
  const overview=await fresh.run({action:'task_context',path:'test_answer.py',offset:1});assert.ok(overview.context.files.some(f=>f.path==='answer.py'&&f.offset===0&&f.content.startsWith('def answer')));
  assert.equal(make().status().executionProgress.contextReads,1,'restart must not repeat the one-time migration');
+});
+
+
+test('root and directory priorities deliver scoped source instead of wasting the read allowance',async()=>{
+ const {manager}=await fixture();for(let i=0;i<8;i++)await manager.run({action:'progress',discovery:true});
+ for(const path of ['.','src']){
+  const {context}=await manager.run({action:'task_context',path});
+  assert.match(context.warning,/safe scoped overview/);
+  assert.ok(context.files.some(f=>f.path==='answer.py'&&f.content.includes('return 0')));
+ }
+ await assert.rejects(manager.run({action:'task_context'}),/allowance exhausted/);
+});
+
+test('resuming an exhausted task automatically supplies source once and retains bounded context accounting',async()=>{
+ const {work,manager,make}=await fixture();for(let i=0;i<8;i++)await manager.run({action:'progress',discovery:true});
+ const hooks={},tools=[];let active=['bash','read','write','edit','plan'];
+ installPlanning({on:(n,f)=>hooks[n]=f,registerTool:t=>tools.push(t),getActiveTools:()=>active,setActiveTools:n=>active=n},{cwd:work,env:{AGENTBOX_PLAN_SOCKET:'fixture'},ask:async req=>{try{return {ok:true,result:await manager.run(req)};}catch(e){return {ok:false,error:e.message};}}});
+ await hooks.input({source:'interactive',text:'Resume the same answer task.'});
+ const prompt=await hooks.before_agent_start({systemPrompt:''});
+ assert.doesNotMatch(prompt.systemPrompt,/four-discovery-call/);
+ assert.match(prompt.systemPrompt,/Use task_replan with one complete replacement/);
+ const plan=tools.find(t=>t.name==='plan');
+ const reconcile=()=>plan.execute('r',{action:'reconcile',request_id:manager.status().review.request_id,decision:'continue',summary:'Same requirements, resume unfinished implementation.'});
+ const result=await reconcile();
+ assert.equal(result.isError,undefined);
+ assert.match(result.content[0].text,/CURRENT SCOPED SOURCE OVERVIEW/);
+ assert.match(result.content[0].text,/return 0/);
+ assert.equal(make().status().executionProgress.contextReads,1);
+ const again=await reconcile();assert.doesNotMatch(again.content[0].text,/CURRENT SCOPED SOURCE OVERVIEW/);
+ assert.equal(make().status().executionProgress.contextReads,1);
 });
