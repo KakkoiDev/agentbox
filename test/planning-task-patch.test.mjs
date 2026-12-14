@@ -1,0 +1,103 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {writeFileSync,readFileSync,mkdirSync} from 'node:fs';
+import {createServer} from 'node:http';
+import {spawnSync} from 'node:child_process';
+import {join} from 'node:path';
+import {tempDir} from './temp-dir.mjs';
+import {createWorkflow} from '../lib/workflow.mjs';
+import {runProcess} from '../lib/workflow-git.mjs';
+import {installPlanning} from '../extensions/planning/planning.mjs';
+import {serveDelegation} from '../lib/delegation.mjs';
+
+async function fixture(){
+ const work=tempDir('ab-targeted-repair-'),host=tempDir('ab-targeted-host-'),stateFile=join(host,'state.json');
+ const make=()=>createWorkflow({work,stateFile,requireRoadmap:true,runCheck:(argv,signal)=>runProcess(argv[0],argv.slice(1),work,{signal})});
+ const manager=make();
+ writeFileSync(join(work,'answer.txt'),'INITIAL');
+ writeFileSync(join(work,'answer.test.mjs'),"import {test} from 'node:test';import assert from 'node:assert/strict';import {readFileSync} from 'node:fs';test('exact answer',()=>assert.equal(readFileSync('answer.txt','utf8'),'READY'));\n");
+ await manager.run({action:'roadmap',intent:'Exact answer',items:['Answer','Later']});
+ await manager.run({action:'prepare',intent:'Exact answer',tasks:[{title:'Answer',kind:'code',files:['answer.txt','answer.test.mjs'],test_files:['answer.test.mjs'],done_when:'Exact READY bytes',checks:[{argv:[process.execPath,'--test','answer.test.mjs']}]},{title:'Later',kind:'docs',files:['later.md'],done_when:'Later',checks:[{argv:['true']}]}]});
+ writeFileSync(join(work,'answer.txt'),'WRONG');
+ writeFileSync(join(work,'scratch.txt'),'preserve this existing change');
+ for(let i=0;i<8;i++)await manager.run({action:'progress',discovery:true});
+ await assert.rejects(manager.run({action:'red'}),/Changes outside/);
+ for(let i=0;i<3;i++)await assert.rejects(manager.run({action:'task_revise',task:{}}));
+ return {work,stateFile,manager,make};
+}
+
+test('targeted scope repair survives exhausted full revisions and requires real red/edit/green',async()=>{
+ const {work,stateFile,manager,make}=await fixture();
+ const before=JSON.parse(readFileSync(stateFile,'utf8'));
+ await manager.run({action:'task_context'});await manager.run({action:'task_context'});
+ const result=await manager.run({action:'task_patch',include_files:['scratch.txt'],test_files:['answer.test.mjs']});
+ assert.equal(result.executionProgress.revisionAttempts,3);
+ assert.equal(result.executionProgress.patchAttempts,1);
+ assert.equal(result.executionProgress.calls,8);
+ assert.equal(result.executionProgress.contextReads,2);
+ assert.ok(result.context.files.some(f=>f.path==='answer.txt'&&f.content==='WRONG'),'repair supplies bounded current source even after old snapshots were consumed');
+ const after=JSON.parse(readFileSync(stateFile,'utf8'));
+ assert.deepEqual(after.tasks[0].baseline,before.tasks[0].baseline);
+ assert.deepEqual(after.tasks[1],before.tasks[1]);
+ assert.equal(after.tasks[0].done_when,before.tasks[0].done_when);
+ assert.deepEqual(after.tasks[0].checks,before.tasks[0].checks);
+ assert.equal(after.tasks[0].status,'pending');
+ const resumed=make();await resumed.run({action:'reconcile',request_id:resumed.status().review.request_id,decision:'continue',summary:'Resume repaired task'});
+ assert.equal(resumed.status().executionProgress.patchAttempts,1);
+ await assert.rejects(resumed.run({action:'verify'}),/red/i);
+ await resumed.run({action:'red'});
+ writeFileSync(join(work,'answer.txt'),'READY');
+ await resumed.run({action:'verify'});
+ assert.equal(resumed.status().active,'002');
+ assert.equal(readFileSync(join(work,'scratch.txt'),'utf8'),'preserve this existing change');
+});
+
+test('targeted repair attempts are bounded across restart and cannot bypass request review',async()=>{
+ const {manager,make}=await fixture();
+ for(let i=0;i<3;i++)await assert.rejects(manager.run({action:'task_patch',include_files:['../escape'],test_files:[]}),/project-relative/);
+ const resumed=make();
+ await assert.rejects(resumed.run({action:'task_patch',include_files:['scratch.txt'],test_files:['answer.test.mjs']}),/No verified/);
+ await resumed.run({action:'reconcile',request_id:resumed.status().review.request_id,decision:'continue',summary:'Same request'});
+ await assert.rejects(resumed.run({action:'task_patch',include_files:['scratch.txt'],test_files:['answer.test.mjs']}),/allowance exhausted/);
+ assert.equal(resumed.status().executionProgress.blocker,manager.status().executionProgress.blocker);
+});
+
+test('exhausted full revisions advertise the small repair tool and return implementation context',async()=>{
+ const {manager,work}=await fixture(),hooks={},tools=[];let active=['read','edit','write','plan'];
+ installPlanning({on:(n,f)=>hooks[n]=f,registerTool:t=>tools.push(t),getActiveTools:()=>active,setActiveTools:n=>active=n},{cwd:work,env:{AGENTBOX_PLAN_SOCKET:'fixture'},ask:async req=>{try{return {ok:true,result:await manager.run(req)}}catch(e){return {ok:false,error:e.message}}}});
+ await hooks.before_agent_start({systemPrompt:''});
+ const payload=await hooks.before_provider_request({payload:{tools:active.map(name=>({type:'function',function:{name}}))}});
+ assert.ok(payload.tools.some(t=>t.function.name==='task_patch'));
+ assert.ok(!payload.tools.some(t=>t.function.name==='task_replan'));
+ const patch=tools.find(t=>t.name==='task_patch');
+ const result=await patch.execute('p',{include_files:['scratch.txt'],test_files:['answer.test.mjs']});
+ assert.equal(result.isError,undefined);assert.match(result.content[0].text,/CURRENT SCOPED SOURCE/);
+ assert.match(result.content[0].text,/WRONG/);
+ assert.equal(manager.status().executionProgress.contextReads,0,'mutation response does not reopen discovery or consume general snapshots');
+});
+
+test('real Pi repairs exhausted full revisions with targeted scope then executes red/edit/green',{skip:spawnSync('which',['pi']).status!==0,timeout:20000},async()=>{
+ const {manager,work}=await fixture(),root=tempDir('ab-patch-provider-'),agent=join(root,'pi');mkdirSync(agent);
+ const extension=join(root,'extension.ts');
+ writeFileSync(extension,`export {default} from ${JSON.stringify(new URL('../extensions/planning/index.ts',import.meta.url).pathname)};`);
+ let count=0,broker,server;const advertised=[];
+ const steps=[{name:'plan',args:{action:'reconcile',decision:'continue',summary:'Resume unchanged task'}},{name:'task_patch',args:{include_files:['scratch.txt'],test_files:['answer.test.mjs']}},{name:'task_check',args:{action:'red'}},{name:'edit',args:{path:'answer.txt',oldText:'WRONG',newText:'READY'}},{name:'task_check',args:{action:'verify'}}];
+ try{
+  broker=await serveDelegation(manager,join(root,'plan.sock'));
+  server=createServer(async(req,res)=>{
+   let body='';for await(const part of req)body+=part;const payload=JSON.parse(body);advertised.push(payload.tools.map(t=>t.function.name));
+   const step=steps[count++];if(step?.name==='plan')step.args.request_id=manager.status().review.request_id;
+   const delta=step?{role:'assistant',tool_calls:[{index:0,id:'call'+count,type:'function',function:{name:step.name,arguments:JSON.stringify(step.args)}}]}:{role:'assistant',content:'Active answer verified; later task is outside this fixture.'};
+   const chunk=(delta,finish_reason)=>JSON.stringify({id:'chat'+count,object:'chat.completion.chunk',created:1,model:'fixture',choices:[{index:0,delta,finish_reason}]});
+   res.writeHead(200,{'content-type':'text/event-stream'});res.end('data: '+chunk(delta,null)+'\n\ndata: '+chunk({},step?'tool_calls':'stop')+'\n\ndata: [DONE]\n\n');
+  });await new Promise(r=>server.listen(0,'127.0.0.1',r));
+  writeFileSync(join(agent,'models.json'),JSON.stringify({providers:{fixture:{baseUrl:'http://127.0.0.1:'+server.address().port+'/v1',api:'openai-completions',apiKey:'fixture',models:[{id:'fixture',name:'Fixture',reasoning:false,input:['text'],contextWindow:32768,maxTokens:2048,cost:{input:0,output:0,cacheRead:0,cacheWrite:0}}]}}}));
+  const result=await runProcess('pi',['--model','fixture/fixture','-e',extension,'-p','Resume existing answer task.'],work,{timeout:12000,env:{...process.env,PI_CODING_AGENT_DIR:agent,AGENTBOX_PLAN_SOCKET:broker.socket}});
+  assert.equal(result.code,0,result.out+'\n'+result.err);
+  assert.ok(advertised[1].includes('task_patch'));assert.ok(!advertised[1].includes('task_replan'));
+  assert.ok(advertised[2].includes('task_check'));assert.ok(advertised[3].includes('edit'));
+  assert.equal(manager.status().tasks[0].status,'done',result.out);assert.equal(manager.status().active,'002');
+  assert.match(readFileSync(join(work,'.agentbox/plan/tasks/001.md'),'utf8'),/Exit 1; tests 1[\s\S]*Exit 0; tests 1/);
+  assert.equal(readFileSync(join(work,'scratch.txt'),'utf8'),'preserve this existing change');
+ }finally{await broker?.close();if(server)await new Promise(r=>server.close(r));}
+});

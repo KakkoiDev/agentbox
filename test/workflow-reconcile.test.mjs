@@ -128,3 +128,32 @@ test('reconciliation rejects an existing task passed as a new addition instead o
  await assert.rejects(reconcile(manager,{decision:'update',intent:'Repair first',tasks:[{...spec('First','first.md'),id:'001'}]}),/updates/);
  assert.equal(manager.status().tasks.length,1);assert.equal(manager.status().needsReview,true);
 });
+
+
+test('continue accepts an identical roadmap echo but rejects actual roadmap or task changes',async()=>{
+ const {manager}=fixture();await prepare(manager,[spec('First','first.md')]);
+ await manager.run({action:'request',text:'Resume unchanged work',userInput:true});
+ await assert.rejects(reconcile(manager,{decision:'continue',items:['Different']}),/Use decision update/);
+ await assert.rejects(reconcile(manager,{decision:'continue',tasks:[spec('Different','first.md')]}),/Use decision update/);
+ await reconcile(manager,{decision:'continue',items:['First']});
+ assert.equal(manager.status().needsReview,false);assert.equal(manager.status().roadmap[0].title,'First');assert.equal(manager.status().tasks.length,1);
+});
+
+
+test('continue tolerates exact task echoes without applying or losing any specification fields',async()=>{
+ const {manager,stateFile}=fixture();await prepare(manager,[spec('First','first.md')]);
+ await manager.run({action:'request',text:'Resume current work unchanged',userInput:true});
+ const before=JSON.parse(readFileSync(stateFile,'utf8')).tasks;
+ await assert.rejects(reconcile(manager,{decision:'continue',tasks:[{...spec('First','first.md'),files:['different.md']}]}),/Use decision update/);
+ await assert.rejects(reconcile(manager,{decision:'continue',updates:[{id:'001',...spec('First','first.md'),done_when:'Weaker claim'}]}),/Use decision update/);
+ await reconcile(manager,{decision:'continue',tasks:[spec('First','first.md')],updates:[{id:'001',...spec('First','first.md')}],items:['First']});
+ assert.deepEqual(JSON.parse(readFileSync(stateFile,'utf8')).tasks,before);
+});
+
+test('an id-free duplicate unfinished task cannot receive a new baseline through additions',async()=>{
+ const {manager,stateFile}=fixture();await prepare(manager,[spec('First','first.md')]);
+ await manager.run({action:'request',text:'Repair existing First',userInput:true});
+ const before=JSON.parse(readFileSync(stateFile,'utf8')).tasks;
+ await assert.rejects(reconcile(manager,{decision:'update',intent:'Repair existing First',tasks:[spec('First','first.md')]}),/already exists.*updates/);
+ assert.deepEqual(JSON.parse(readFileSync(stateFile,'utf8')).tasks,before);
+});

@@ -101,7 +101,7 @@ test('resuming an exhausted task automatically supplies source once and retains 
  await hooks.input({source:'interactive',text:'Resume the same answer task.'});
  const prompt=await hooks.before_agent_start({systemPrompt:''});
  assert.doesNotMatch(prompt.systemPrompt,/four-discovery-call/);
- assert.match(prompt.systemPrompt,/Use task_replan with one complete replacement/);
+ assert.match(prompt.systemPrompt,/Use task_patch with include_files and test_files/);
  const plan=tools.find(t=>t.name==='plan');
  const reconcile=()=>plan.execute('r',{action:'reconcile',request_id:manager.status().review.request_id,decision:'continue',summary:'Same requirements, resume unfinished implementation.'});
  const result=await reconcile();

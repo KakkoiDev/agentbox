@@ -213,7 +213,7 @@ test('review schemas expose reconciliation and the current token instead of invi
  const hooks={},state={needsReview:true,review:{request_id:'r42'},tasks:[],active:null};let active=['plan','bash'];
  installPlanning({on:(n,f)=>hooks[n]=f,registerTool:()=>{},getActiveTools:()=>active,setActiveTools:n=>active=n},{env:{AGENTBOX_PLAN_SOCKET:'fake'},ask:async()=>({ok:true,result:state})});
  await hooks.before_agent_start({systemPrompt:''});
- const schema={type:'object',properties:{action:{type:'string',enum:['status','reconcile','roadmap']},request_id:{type:'string'}},required:['action']};
+ const schema={type:'object',properties:{action:{type:'string',enum:['status','reconcile','roadmap']},request_id:{type:'string'},questions:{type:'array'},user_flow:{type:'string'}},required:['action']};
  const formats=[{type:'function',function:{name:'plan',parameters:schema}},{name:'plan',input_schema:schema},{functionDeclarations:[{name:'plan',parameters:schema}]}];
  for(const tool of formats){
   const {tools}=await hooks.before_provider_request({payload:{tools:[tool]}});
@@ -221,6 +221,7 @@ test('review schemas expose reconciliation and the current token instead of invi
   const actual=declaration.parameters??declaration.input_schema;
   assert.deepEqual(actual.properties.action.enum,['reconcile']);assert.deepEqual(actual.properties.request_id.enum,['r42']);
   assert.ok(['action','request_id','decision','summary'].every(p=>actual.required.includes(p)));
+  assert.equal(actual.properties.questions,undefined);assert.equal(actual.properties.user_flow,undefined);
  }
  assert.deepEqual(schema.properties.action.enum,['status','reconcile','roadmap'],'registered schema must not be mutated');
  state.review.request_id='r43';
