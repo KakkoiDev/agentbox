@@ -206,3 +206,5 @@ Apple Container is now the default AgentBox backend on Apple Silicon macOS 26+. 
 For single-command Majorana startup and automatic or requested child tasks, see [disposable child Agentboxes](docs/delegation.md).
 
 Planning and verified publication: see [the workflow guide](docs/planning.md). Native parents plan by default; `--no-plan` skips it, and `--auto-git` publishes verified tasks.
+
+Reliability review: [issue inventory, current Mermaid flow and checkpoint-worker proposal](docs/agentbox-reliability-review.md). This distinguishes repaired mechanisms from remaining model/workflow failures; automatic checkpoint-worker rotation is a proposal, not the current default.
