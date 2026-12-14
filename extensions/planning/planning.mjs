@@ -8,7 +8,7 @@ export function installPlanning(pi,{env=process.env,cwd=process.cwd(),bash,write
  let state,continuations=0,lastCall="",repeats=0,denials=0,halted=false,pendingUserInput=false,recordedInput,implementationTools,closed=false,lastLoadout,implementing=false,planningCalls=0,lastFailure="",visibleTools,revisionRequired=false;
  const reviewResearchCalls=new Set();
  const workers=env.AGENTBOX_CHECKPOINT_WORKERS!=="0";
- let checkpoint,checkpointOffset,episodeCalls=0,lastInput,lastTool,outputCut=false,repairAdapter;
+ let checkpoint,checkpointOffset,lastInput,lastTool,outputCut=false,repairAdapter;
  let pendingCheck;
  const repairInstruction=()=>{
   const repair=state?.executionProgress?.repair;
@@ -44,9 +44,9 @@ export function installPlanning(pi,{env=process.env,cwd=process.cwd(),bash,write
   try{
    const result=await request({action:"worker_checkpoint",kind,message,...(path?{path}: {})});
    if(!result.checkpoint)return false;
-   checkpoint=result.checkpoint;checkpointOffset=undefined;episodeCalls=0;denials=0;repeats=0;lastCall="";halted=false;
+   checkpoint=result.checkpoint;checkpointOffset=undefined;denials=0;repeats=0;lastCall="";halted=false;
    loadout();
-   ctx?.ui?.notify?.("Fresh worker checkpoint "+checkpoint.recovery.attempt+"/"+checkpoint.recovery.limit+": "+kind,"info");
+   ctx?.ui?.notify?.(["boundary","resume"].includes(kind)?"Worker checkpoint refreshed; failed retries "+checkpoint.recovery.attempt+"/"+checkpoint.recovery.limit:"Fresh worker recovery "+checkpoint.recovery.attempt+"/"+checkpoint.recovery.limit+": "+kind,"info");
    return true;
   }catch(e){lastFailure=e.message;return false;}
  };
@@ -56,7 +56,7 @@ export function installPlanning(pi,{env=process.env,cwd=process.cwd(),bash,write
   return stop(ctx,"Planning stopped after six blocked calls without progress. Work is incomplete. "+reason+(lastFailure?"\n"+lastFailure:""));
  };
  const newRead=()=>(state?.executionProgress?.targetedReads??0)<8&&(state?.executionProgress?.targetedChars??0)<32000;
- const boundedRead=()=>!!read&&(newRead()||state?.executionProgress?.readReceipts?.length>0);
+ const boundedRead=()=>!!read&&(state?.executionProgress?.completedCalls??0)<24&&(newRead()||state?.executionProgress?.readReceipts?.length>0);
  const sourceTarget=()=>canImplement()&&state?.executionProgress?.checkRepair?state.executionProgress.repair?.path:null;
  const loadout=()=>{
   if(closed||!pi.getActiveTools||!pi.setActiveTools)return;
@@ -82,7 +82,7 @@ export function installPlanning(pi,{env=process.env,cwd=process.cwd(),bash,write
   let r;try{r=await ask(params,signal?AbortSignal.any([signal,lifetime.signal]):lifetime.signal);}catch(e){if(closed)throw cancelled();throw e;}
   if(closed)throw cancelled();
   if(!r.ok)throw Error(r.error||"Planning unavailable");state=r.result;
-  if(checkpoint&&checkpoint.task?.id!==state.active){checkpoint=undefined;checkpointOffset=undefined;episodeCalls=0;}
+  if(checkpoint&&checkpoint.task?.id!==state.active){checkpoint=undefined;checkpointOffset=undefined;}
   if(previousProgress&&(state.executionProgress?.task!==previousProgress.task||state.executionProgress.calls<previousProgress.calls)){denials=0;planningCalls=0;lastFailure="";}
   if(state.needsReview||state.needsRoadmap||state.needsBrief||!state.active)implementing=false;
   revisionRequired=state.executionProgress?.task===state.active&&!!state.executionProgress?.blocker&&canImplement();
@@ -93,7 +93,7 @@ export function installPlanning(pi,{env=process.env,cwd=process.cwd(),bash,write
  on("before_provider_request",async(event,ctx)=>{
   const payload=event.payload;
   if(workers&&!checkpoint&&canImplement()&&state.forceEdit&&Array.isArray(payload?.messages)&&((state.executionProgress?.contextReads??0)>=2||(state.executionProgress?.targetedReads??0)>=8)){
-   const resumed=await recover(ctx,"blocked","Resumed implementation with source allowances spent. Use current source and actual check diagnostics; do not repeat discovery or rewrite the task.",state.executionProgress?.repair?.path);
+   const resumed=await recover(ctx,"resume","Resumed implementation with source allowances spent. Use current source and actual check diagnostics; do not repeat discovery or rewrite the task.",state.executionProgress?.repair?.path);
    if(!resumed&&/Worker recovery exhausted/.test(lastFailure)){
     stop(ctx,lastFailure);
     return {...payload,tools:[],tool_choice:"auto",messages:[...payload.messages.filter(m=>["system","developer"].includes(m.role)),{role:"user",content:"The host stopped recovery. Report incomplete without tools: "+lastFailure}]};
@@ -159,12 +159,6 @@ export function installPlanning(pi,{env=process.env,cwd=process.cwd(),bash,write
   const forced=payload.tool_choice?.function?.name??payload.tool_choice?.name;
   if(forced&&!allowed.has(forced))result.tool_choice=payload.tool_choice.type==="tool"?{type:"auto"}:"auto";
   if(workers&&checkpoint&&canImplement()){
-   if(episodeCalls>=6&&!await recover(ctx,"boundary","Short worker episode ended; continue from current artifacts and check evidence.")){
-    stop(ctx,lastFailure||"Worker recovery unavailable; work remains incomplete.");
-    const final={...result,tools:[],tool_choice:"auto",messages:[...result.messages.filter(m=>["system","developer"].includes(m.role)),{role:"user",content:"The host stopped recovery. Do not claim completion or issue tools. Report this blocker: "+lastFailure}]};
-    repairAdapter=undefined;
-    return final;
-   }
    checkpointOffset??=result.messages?.length;
    const fresh=checkpointPayload(result,checkpoint,result.messages?.slice(checkpointOffset)??[])??result;
    const adapter=env.AGENTBOX_STRUCTURED_REPAIR!=="0"?structuredRepair(fresh,checkpoint,ctx?.model):undefined;
@@ -268,7 +262,7 @@ export function installPlanning(pi,{env=process.env,cwd=process.cwd(),bash,write
  on("input",async(event={})=>{
   if(event.source==="extension")return;
   pendingUserInput=true;recordedInput=undefined;continuations=0;lastCall="";repeats=0;denials=0;halted=false;planningCalls=0;implementing=false;lastFailure="";
-  checkpoint=undefined;checkpointOffset=undefined;episodeCalls=0;outputCut=false;repairAdapter=undefined;
+  checkpoint=undefined;checkpointOffset=undefined;outputCut=false;repairAdapter=undefined;
   if(typeof event.text==="string"&&event.text.trim()){await request({action:"request",text:event.text,userInput:true});recordedInput=event.text;pendingUserInput=false;}
  });
 
@@ -306,7 +300,7 @@ export function installPlanning(pi,{env=process.env,cwd=process.cwd(),bash,write
    }
    if(READ.has(event.toolName)||event.toolName==="bash"||event.toolName==="agent_task"){
     if((state.forceEdit||revisionRequired)&&event.toolName==="read"&&boundedRead())return;
-    if(state.forceEdit)return deny(ctx,"General discovery is exhausted. Use bounded native read for an explicit source/validation file if its allowance remains, or task_context, then scoped edit/write and task_check. Bash/search remain paused.");
+    if(state.forceEdit)return deny(ctx,(state.executionProgress?.completedCalls??0)>=24?"24 tool results without an artifact change. Stop inspection and use supplied source for scoped edit/write, then task_check. Checkpoints do not reopen reads.":"General discovery is exhausted. Use bounded native read for an explicit source/validation file if its allowance remains, or task_context, then scoped edit/write and task_check. Bash/search remain paused.");
     await request({action:"progress",discovery:true});
    }
   }catch(e){return {block:true,reason:e.message};}
@@ -337,10 +331,9 @@ export function installPlanning(pi,{env=process.env,cwd=process.cwd(),bash,write
   }
  });
  on("tool_result",async (e,ctx)=>{
-  episodeCalls++;
   if(["task_context","task_replan","task_patch"].includes(e.toolName))await request({action:"status"});
   if(e.toolName==="plan"&&e.isError&&++planningCalls>=3&&canImplement())enterImplementation();
-  if(!["plan","task_check","task_context","task_replan","task_patch"].includes(e.toolName))await request({action:"progress",discovery:false});
+  if(!["plan","task_check","task_context","task_replan","task_patch"].includes(e.toolName))await request({action:"progress",discovery:false,completed:true});
   if(checkpoint&&!e.isError&&["edit","write","task_edit","write_task_test","task_check","task_patch","task_replan"].includes(e.toolName)&&canImplement()){
    if(!await recover(ctx,"boundary","Previous action completed. Continue from current source and actual check evidence."))stop(ctx,lastFailure||"Worker boundary could not be persisted");
   }

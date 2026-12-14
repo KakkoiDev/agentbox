@@ -99,3 +99,35 @@ test('exhausted reads remain reusable through the real planning boundary without
  assert.equal(manager.status().executionProgress.targetedReads,8);assert.equal(manager.status().executionProgress.targetedChars,before.targetedChars);
  const rejected=await tools.find(t=>t.name==='read').execute('read',{path:'answer.py',offset:1,limit:1});assert.equal(rejected.isError,true);assert.match(rejected.content[0].text,/allowance exhausted/);
 });
+
+test('routine checkpoints never consume failed retries or erase a real failure across restart',async()=>{
+ const {manager,make,stateFile}=await fixture();
+ const call=(m,kind)=>m.run({action:'worker_checkpoint',kind,message:'episode boundary'});
+ for(let i=0;i<8;i++)assert.equal((await call(manager,'boundary')).checkpoint.recovery.attempt,0);
+ assert.equal((await call(manager,'edit_mismatch')).checkpoint.recovery.attempt,1);
+ const resumed=make();await resumed.run({action:'reconcile',request_id:resumed.status().review.request_id,decision:'continue',summary:'same work'});
+ for(let i=0;i<8;i++)assert.equal((await call(resumed,'boundary')).checkpoint.recovery.attempt,1);
+ assert.equal((await call(resumed,'tool_loop')).checkpoint.recovery.attempt,2);assert.equal((await call(resumed,'blocked')).checkpoint.recovery.attempt,3);
+ assert.equal((await call(resumed,'boundary')).checkpoint.recovery.attempt,3);
+ await assert.rejects(call(resumed,'no_action'),/3 failed attempts/);
+ const r=Object.values(JSON.parse(readFileSync(stateFile)).workerRecoveries)[0];assert.equal(r.lastFailure.kind,'blocked');assert.equal(r.attempts,3);
+});
+test('legacy mixed counters migrate only from complete matching trace receipts, retain failures, and are idempotent',async()=>{
+ const {migrateWorkerRecoveries}=await import('../lib/worker-recovery.mjs');
+ const events=['resume','edit_mismatch','boundary'].map((kind,i)=>({key:'key',task:'001',attempts:i+1,failure:{kind,message:kind}}));
+ const state={workerRecoveries:{key:events[2]}};
+ assert.throws(()=>migrateWorkerRecoveries(state,events.slice(1)),/Incomplete/);assert.equal(state.workerRecoveries.key.version,undefined);
+ assert.deepEqual(migrateWorkerRecoveries(state,events),['key']);assert.equal(state.workerRecoveries.key.attempts,1);assert.equal(state.workerRecoveries.key.lastFailure.kind,'edit_mismatch');assert.equal(state.workerRecoveries.key.legacy.receipts.length,3);assert.deepEqual(migrateWorkerRecoveries(state,events),[]);
+ const old=events.map(e=>({...e,failure:{kind:e.attempts===1?'blocked':'boundary',message:e.attempts===1?'Resumed implementation with source allowances spent. Use current source and actual check diagnostics; do not repeat discovery or rewrite the task.':'routine'}}));
+ const mixed={workerRecoveries:{key:old[2]}};migrateWorkerRecoveries(mixed,old);assert.equal(mixed.workerRecoveries.key.attempts,0);assert.equal(mixed.workerRecoveries.key.legacy.attempts,3);
+});
+test('unchanged tool results exhaust read access independently of routine checkpoint count, persist on restart, and clear on actual edits',async()=>{
+ const {manager,make,work}=await fixture();
+ for(let i=0;i<24;i++)await manager.run({action:'progress',completed:true});
+ assert.equal(manager.status().executionProgress.completedCalls,24);assert.equal(manager.status().forceEdit,true);
+ for(let i=0;i<10;i++)await manager.run({action:'worker_checkpoint',kind:'boundary',message:'routine'});
+ const resumed=make();await resumed.run({action:'reconcile',request_id:resumed.status().review.request_id,decision:'continue',summary:'same work'});
+ assert.equal(resumed.status().executionProgress.completedCalls,24);assert.equal(resumed.status().forceEdit,true);
+ writeFileSync(join(work,'answer.py'),'def answer():\n    return 42\n');await resumed.run({action:'progress'});
+ assert.equal(resumed.status().executionProgress.completedCalls,0);assert.equal(resumed.status().executionProgress.checkDue,true);
+});
