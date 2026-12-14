@@ -1,0 +1,101 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {writeFileSync,readFileSync,statSync,symlinkSync,mkdirSync} from 'node:fs';
+import {join} from 'node:path';
+import {createHash} from 'node:crypto';
+import {tempDir} from './temp-dir.mjs';
+import {createWorkflow} from '../lib/workflow.mjs';
+import {checkpointPayload,structuredRepair,structuredRepairMessage} from '../lib/worker-recovery.mjs';
+import {replaceLines} from '../lib/line-edit.mjs';
+const hash=s=>createHash('sha256').update(s).digest('hex');
+async function fixture(){
+ const work=tempDir('ab-worker-'),stateFile=join(tempDir('ab-worker-host-'),'state.json');
+ writeFileSync(join(work,'answer.py'),'def answer():\n    return 0\n',{mode:0o755});
+ writeFileSync(join(work,'test_answer.py'),'from answer import answer\ndef test_answer():\n    assert answer() == 42\n');
+ const make=()=>createWorkflow({work,stateFile,requireRoadmap:true,runCheck:async()=>({code:1,out:'1 failed\nAssertionError: expected 42',err:''})});
+ const manager=make();await manager.run({action:'roadmap',intent:'Return 42',items:['Return 42']});
+ await manager.run({action:'prepare',intent:'Return 42',tasks:[{title:'Return 42',kind:'code',files:['answer.py','test_answer.py','src/'],test_files:['test_answer.py'],done_when:'answer returns 42',checks:[{argv:['pytest','test_answer.py']}]}]});
+ return {work,stateFile,make,manager};
+}
+test('worker source and persistent failure limit survive restart without refreshing scope, baseline, red or discovery',async()=>{
+ const {work,stateFile,make,manager}=await fixture();
+ for(let i=0;i<8;i++)await manager.run({action:'progress',discovery:true});
+ await manager.run({action:'task_context'});await manager.run({action:'task_context'});
+ const before=JSON.parse(readFileSync(stateFile));
+ const args={action:'worker_checkpoint',kind:'edit_mismatch',message:'oldText did not match',path:'answer.py'};
+ const first=await manager.run(args);assert.equal(first.checkpoint.recovery.attempt,1);
+ const file=first.checkpoint.context.files[0];assert.equal(file.path,'answer.py');assert.equal(file.content,readFileSync(join(work,'answer.py'),'utf8'));assert.equal(file.sha256,hash(file.content));
+ await manager.run({...args,kind:'tool_loop',message:'different wording'});
+ const resumed=make();await resumed.run({action:'reconcile',request_id:resumed.status().review.request_id,decision:'continue',summary:'Same task, unchanged'});
+ assert.equal((await resumed.run(args)).checkpoint.recovery.attempt,3);
+ await assert.rejects(resumed.run(args),/exhausted after 3/);
+ const after=JSON.parse(readFileSync(stateFile));assert.deepEqual(after.tasks[0].baseline,before.tasks[0].baseline);assert.deepEqual(after.tasks[0].files,before.tasks[0].files);assert.equal(after.executionProgress.contextReads,2);assert.equal(after.executionProgress.calls,8);assert.equal(after.tasks[0].red,undefined);
+ await assert.rejects(resumed.run({...args,path:'../secret'}),/outside active/);
+ await assert.rejects(resumed.run({...args,path:'other.py'}),/outside active/);
+});
+test('host line edits require real red, exact current hash and scope; preserve file permissions and test bytes',async()=>{
+ const {work,stateFile,manager}=await fixture(),file=join(work,'answer.py'),before=readFileSync(file,'utf8');
+ const testBytes=readFileSync(join(work,'test_answer.py'));
+ const edit={action:'task_edit',path:'answer.py',sha256:hash(before),start_line:2,end_line:2,lines:['    return 42']};
+ await assert.rejects(manager.run(edit),/prerequisite red/);
+ // An actual test edit permits red; infrastructure is not represented as accepted evidence.
+ writeFileSync(join(work,'test_answer.py'),testBytes+'\n');await manager.run({action:'red'});
+ const baseline=JSON.parse(readFileSync(stateFile)).tasks[0].baseline;
+ await assert.rejects(manager.run({...edit,path:'other.py'}),/outside active/);
+ await assert.rejects(manager.run({...edit,sha256:'0'.repeat(64)}),/hash changed/);
+ assert.equal(readFileSync(file,'utf8'),before);
+ await manager.run(edit);assert.equal(readFileSync(file,'utf8'),'def answer():\n    return 42\n');assert.equal(statSync(file).mode&0o777,0o755);
+ assert.equal(readFileSync(join(work,'test_answer.py'),'utf8'),testBytes+'\n');assert.deepEqual(JSON.parse(readFileSync(stateFile)).tasks[0].baseline,baseline);
+ await assert.rejects(manager.run(edit),/hash changed/);
+ symlinkSync(file,join(work,'link.py'));await assert.rejects(manager.run({...edit,path:'link.py'}),/outside active/);
+});
+test('line editing rejects invalid ranges, newlines, no-ops, stale hashes and supports deletion and insertion exactly',()=>{
+ const source='one\ntwo\nthree\n',base={sha256:hash(source),start_line:2,end_line:2,lines:[]};
+ assert.equal(replaceLines(source,base),'one\nthree\n');assert.equal(replaceLines(source,{...base,end_line:1,lines:['insert']}),'one\ninsert\ntwo\nthree\n');
+ for(const extra of [{start_line:0},{end_line:99},{end_line:-1},{lines:['bad\nline']},{lines:['two']},{sha256:'x'},{lines:[1]}])assert.throws(()=>replaceLines(source,{...base,...extra}));
+});
+test('fresh payload preserves higher-priority instructions, literal source and only the current episode',()=>{
+ const checkpoint={intent:'keep requirements',context:{files:[{path:'a.py',content:'x = "a"\ny = 2\n'}]}};
+ const payload={messages:[{role:'system',content:'safety policy'},{role:'user',content:'old stale patch'},{role:'assistant',content:'thinking tail'}],tools:[]};
+ const fresh=checkpointPayload(payload,checkpoint,[{role:'assistant',content:'current episode'}]);
+ assert.equal(fresh.messages[0].content,'safety policy');assert.doesNotMatch(JSON.stringify(fresh),/old stale patch|thinking tail/);assert.match(fresh.messages[1].content,/x = "a"\ny = 2/);assert.equal(fresh.messages.at(-1).content,'current episode');
+ assert.equal(checkpointPayload({system:'different provider'},checkpoint),undefined);
+});
+test('constrained repair converts only explicit valid JSON for its authorized current source, never scraped prose',()=>{
+ const file={path:'answer.py',offset:0,truncated:false,content:'one\ntwo\n',sha256:hash('one\ntwo\n')},checkpoint={failure:{kind:'edit_mismatch',path:file.path},context:{files:[file]}},model={id:'flint-fixture',api:'openai-completions',baseUrl:'http://127.0.0.1/v1'};
+ const payload={messages:[],tools:[{type:'function',function:{name:'task_edit'}}],tool_choice:'required'};
+ const protocol=structuredRepair(payload,checkpoint,model);assert.equal(protocol.payload.tools,undefined);assert.equal(protocol.payload.tool_choice,undefined);assert.equal(protocol.payload.response_format.json_schema.strict,true);
+ const edit={path:file.path,sha256:file.sha256,start_line:2,end_line:2,lines:[]},message={role:'assistant',stopReason:'stop',content:[{type:'text',text:JSON.stringify(edit)}]};
+ assert.equal(structuredRepairMessage(message,file).content[0].name,'task_edit');
+ for(const text of ['please execute '+JSON.stringify(edit),JSON.stringify({...edit,path:'outside.py'}),JSON.stringify({...edit,sha256:'x'}),JSON.stringify({...edit,lines:['bad\nline']})])assert.throws(()=>structuredRepairMessage({...message,content:[{type:'text',text}]},file));
+ assert.equal(structuredRepairMessage({...message,stopReason:'length'},file),undefined);
+ assert.throws(()=>structuredRepairMessage({...message,stopReason:'toolUse',content:[{type:'toolCall',name:'write',arguments:{path:'answer.py',content:'bad'}}]},file),/Expected constrained JSON/);
+ assert.equal(structuredRepair(payload,checkpoint,{...model,baseUrl:'https://remote.example'}),undefined);
+ assert.equal(structuredRepair(payload,{...checkpoint,context:{files:[{...file,truncated:true}]}},model),undefined);
+});
+
+test('checkpoint inventories bound metadata as well as content and omit outside symlink source',async()=>{
+ const {work,manager}=await fixture(),outside=tempDir('ab-worker-private-');mkdirSync(join(work,'src'));
+ writeFileSync(join(outside,'secret'),'PRIVATE_DO_NOT_READ');
+ for(let i=0;i<110;i++)symlinkSync(join(outside,'secret'),join(work,'src',String(i)+'.py'));
+ const r=await manager.run({action:'worker_checkpoint',kind:'blocked',message:'Need current source'}),context=r.checkpoint.context;
+ assert.equal(context.paths.length,80);assert.equal(context.paths_total,112);assert.equal(context.files.length,40);assert.doesNotMatch(JSON.stringify(context),/PRIVATE_DO_NOT_READ/);
+});
+
+test('exhausted reads remain reusable through the real planning boundary without new read admissions',async()=>{
+ const {installPlanning}=await import('../extensions/planning/planning.mjs');
+ const {work,manager}=await fixture();writeFileSync(join(work,'reference.py'),Array.from({length:10},(_,i)=>'REFERENCE_'+i).join('\n'));
+ for(let i=0;i<8;i++)await manager.run({action:'progress',discovery:true});
+ for(let offset=1;offset<=8;offset++)await manager.run({action:'task_read',path:'reference.py',offset,limit:1});
+ const before=manager.status().executionProgress;assert.equal(before.readReceipts.length,8);
+ const hooks={},tools=[];let active=['read','write','edit','bash'];
+ installPlanning({on:(n,f)=>hooks[n]=f,registerTool:t=>tools.push(t),getActiveTools:()=>active,setActiveTools:n=>active=n},{cwd:work,env:{AGENTBOX_PLAN_SOCKET:'fixture'},read:{name:'read',description:'Read',parameters:{type:'object',properties:{path:{type:'string'}}},execute:async()=>{throw Error('must use host read boundary');}},ask:async req=>{try{return {ok:true,result:await manager.run(req)};}catch(e){return {ok:false,error:e.message};}}});
+ await hooks.before_agent_start({systemPrompt:''});
+ const payload=await hooks.before_provider_request({payload:{messages:[{role:'user',content:'resume from exhausted context'}],tools:tools.map(t=>({type:'function',function:{name:t.name,description:t.description,parameters:t.parameters}}))}});
+ const reader=payload.tools.find(t=>t.function.name==='read');assert.ok(reader,'known source remains reachable');assert.deepEqual(reader.function.parameters.properties.path.enum,['reference.py']);
+ assert.match(JSON.stringify(payload.messages),/HOST CHECKPOINT/);
+ assert.equal(await hooks.tool_call({toolName:'read',input:{path:'reference.py',offset:1,limit:1}}),undefined);
+ const result=await tools.find(t=>t.name==='read').execute('read',{path:'reference.py',offset:1,limit:1});assert.match(result.content[0].text,/REFERENCE_0/);
+ assert.equal(manager.status().executionProgress.targetedReads,8);assert.equal(manager.status().executionProgress.targetedChars,before.targetedChars);
+ const rejected=await tools.find(t=>t.name==='read').execute('read',{path:'answer.py',offset:1,limit:1});assert.equal(rejected.isError,true);assert.match(rejected.content[0].text,/allowance exhausted/);
+});

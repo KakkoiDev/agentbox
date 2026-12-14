@@ -26,7 +26,7 @@ test('varied discovery cannot run for hundreds of calls: bounded overview and bl
  const {work,manager,make}=await fixture();
  writeFileSync(join(work,'scratch.py'),'# unrelated exploration artifact\n');
  const hooks={},tools=[];let active=['bash','read','write','edit','plan'],executed=0,aborts=0;
- installPlanning({on:(n,f)=>hooks[n]=f,registerTool:t=>tools.push(t),getActiveTools:()=>active,setActiveTools:n=>active=n},{cwd:work,env:{AGENTBOX_PLAN_SOCKET:'fixture'},ask:async req=>{try{return {ok:true,result:await manager.run(req)};}catch(e){return {ok:false,error:e.message};}},bash:{name:'bash',description:'fixture',execute:async()=>{executed++;return {content:[{type:'text',text:'file contents'}]};}}});
+ installPlanning({on:(n,f)=>hooks[n]=f,registerTool:t=>tools.push(t),getActiveTools:()=>active,setActiveTools:n=>active=n},{cwd:work,env:{AGENTBOX_PLAN_SOCKET:'fixture',AGENTBOX_CHECKPOINT_WORKERS:'0'},ask:async req=>{try{return {ok:true,result:await manager.run(req)};}catch(e){return {ok:false,error:e.message};}},bash:{name:'bash',description:'fixture',execute:async()=>{executed++;return {content:[{type:'text',text:'file contents'}]};}}});
  await hooks.before_agent_start({systemPrompt:''});
  const read=async n=>{
   const event={toolName:'bash',input:{command:`cat varied-${n}.py`}};
@@ -220,7 +220,7 @@ test('syntax recovery persists the exact scoped failure and nearby source, then 
  installPlanning({on:(n,f)=>hooks[n]=f,registerTool:t=>tools.push(t),getActiveTools:()=>active,setActiveTools:n=>active=n},{cwd:work,env:{AGENTBOX_PLAN_SOCKET:'fixture'},ask:async req=>{try{return {ok:true,result:await resumed.run(req)};}catch(e){return {ok:false,error:e.message};}}});
  const start=await hooks.before_agent_start({systemPrompt:'Base'});
  const payload={messages:[{role:'developer',content:start.systemPrompt}],tools:active.map(name=>({type:'function',function:{name,parameters:{type:'object',properties:{path:{type:'string'}}}}}))};
- const refreshed=await hooks.before_provider_request({payload});assert.deepEqual(refreshed.tools.map(t=>t.function.name).sort(),['edit','write']);for(const tool of refreshed.tools)assert.deepEqual(tool.function.parameters.properties.path.enum,['answer.py']);assert.match(refreshed.messages[0].content,/NEXT: Fix answer.py:2 now: SyntaxError/);assert.match(refreshed.messages[0].content,/\n    def down\(self\) self.entries:/);
+ const refreshed=await hooks.before_provider_request({payload});assert.deepEqual(refreshed.tools.map(t=>t.function.name).sort(),['edit','task_edit','write']);for(const tool of refreshed.tools)assert.deepEqual(tool.function.parameters.properties.path.enum,['answer.py']);assert.match(refreshed.messages[0].content,/NEXT: Fix answer.py:2 now: SyntaxError/);assert.match(refreshed.messages[0].content,/\n    def down\(self\) self.entries:/);
  const blocked=await hooks.tool_call({toolName:'write',input:{path:join(work,'.venv/lib/textual/binding.py'),content:'x'}});
  assert.equal(blocked.block,true);assert.match(blocked.reason,/This write call changes files/);assert.match(blocked.reason,/Fix answer.py:2 now/);assert.match(blocked.reason,/task_patch is unavailable/);
  assert.equal((await hooks.tool_call({toolName:'write_task_test',input:{content:'def test_probe(): assert True'}})).block,true);

@@ -1,0 +1,59 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {createServer} from 'node:http';
+import {mkdirSync,writeFileSync,readFileSync,mkdtempSync} from 'node:fs';
+import {join} from 'node:path';
+import {tmpdir} from 'node:os';
+import {createHash} from 'node:crypto';
+import {spawnSync} from 'node:child_process';
+import {tempDir} from './temp-dir.mjs';
+import {createWorkflow} from '../lib/workflow.mjs';
+import {serveDelegation} from '../lib/delegation.mjs';
+import {runProcess} from '../lib/workflow-git.mjs';
+
+const liveModel=process.env.AGENTBOX_LIVE_REPAIR_MODEL;
+const liveRoot=liveModel?mkdtempSync(join(tmpdir(),'ab-live-repair-')):null;
+for(const scenario of liveModel?['valid']:['valid','invalid','native_escape'])test('real Pi checkpoint recovery: '+scenario,{skip:spawnSync('which',['pi']).status!==0,timeout:liveModel?120000:25000},async()=>{
+ const root=tempDir('ab-worker-pi-'),work=join(root,'work'),agent=join(root,'pi'),stateFile=join(root,'host.json');mkdirSync(work);mkdirSync(agent);
+ const extension=join(root,'extension.ts');writeFileSync(extension,`export {default} from ${JSON.stringify(new URL('../extensions/planning/index.ts',import.meta.url).pathname)};`);
+ const source='def answer():\n    return 0\n',tests='import unittest\nfrom answer import answer\nclass Behavior(unittest.TestCase):\n def test_answer(self): self.assertEqual(answer(),42)\n';
+ writeFileSync(join(work,'answer.py'),source);writeFileSync(join(work,'test_answer.py'),tests);writeFileSync(join(work,'user.txt'),'UNRELATED USER WORK');
+ let checkCount=0;const events=[];
+ const manager=createWorkflow({work,stateFile,requireRoadmap:true,onEvent:(kind,data)=>events.push({kind,data}),runCheck:(argv,signal)=>{checkCount++;return runProcess(argv[0],argv.slice(1),work,{signal,env:{...process.env,PYTHONDONTWRITEBYTECODE:'1'}});}});
+ await manager.run({action:'roadmap',intent:'Return 42',items:['Return 42']});
+ await manager.run({action:'prepare',intent:'Return 42',tasks:[{title:'Return 42',kind:'code',files:['answer.py','test_answer.py'],test_files:['test_answer.py'],done_when:'answer equals 42',checks:[{argv:['python3','-m','unittest','test_answer']}]}]});
+ writeFileSync(join(work,'test_answer.py'),tests+'\n');
+ const baseline=JSON.parse(readFileSync(stateFile)).tasks[0].baseline,payloads=[];let count=0,server,broker;
+ try{
+  server=createServer(async(req,res)=>{
+   let body='';for await(const c of req)body+=c;const p=JSON.parse(body);payloads.push(p);
+   const step=count++;let delta,finish;
+   if(step===3&&liveModel){
+    writeFileSync(join(liveRoot,'request.json'),JSON.stringify(p),{mode:0o600});
+    try{const upstream=await fetch('http://127.0.0.1:11434/v1/chat/completions',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({...p,model:liveModel}),signal:AbortSignal.timeout(70000)});const body=await upstream.text();writeFileSync(join(liveRoot,'response.txt'),body,{mode:0o600});res.writeHead(upstream.status,{'content-type':upstream.headers.get('content-type')??'text/event-stream'});res.end(body);return;}
+    catch(e){res.writeHead(502);res.end(JSON.stringify({error:{message:e.message}}));return;}
+   }
+   if(step>=3&&scenario==='invalid'){delta={role:'assistant',content:'not valid JSON </tool_call>'};finish='stop';}
+   else if(step>=3&&scenario==='native_escape'){delta={role:'assistant',tool_calls:[{index:0,id:'escape'+step,type:'function',function:{name:'write',arguments:JSON.stringify({path:'answer.py',content:'UNAUTHORIZED CONTENT'})}}]};finish='tool_calls';}
+   else if(step===3){delta={role:'assistant',content:JSON.stringify({path:'answer.py',sha256:createHash('sha256').update(source).digest('hex'),start_line:2,end_line:2,lines:['    return 42']})};finish='stop';}
+   else if(step===0){delta={role:'assistant',tool_calls:[{index:0,id:'review',type:'function',function:{name:'plan',arguments:JSON.stringify({action:'reconcile',request_id:manager.status().review.request_id,decision:'continue',summary:'Continue the prepared task without changing requirements'})}}]};finish='tool_calls';}
+   else if(step<5){const name=step===2?'edit':'task_check',args=step===2?{path:'answer.py',oldText:'STALE_PATCH_LITERAL_BACKSLASH_N\\n',newText:'return 42'}:{action:step===1?'red':'verify'};delta={role:'assistant',tool_calls:[{index:0,id:'call'+step,type:'function',function:{name,arguments:JSON.stringify(args)}}]};finish='tool_calls';}
+   else{delta={role:'assistant',content:'Verified by declared checks.'};finish='stop';}
+   const chunk=(d,f)=>JSON.stringify({id:'chat'+step,object:'chat.completion.chunk',created:1,model:'flint-fixture',choices:[{index:0,delta:d,finish_reason:f}]});
+   res.writeHead(200,{'content-type':'text/event-stream'});res.end('data: '+chunk(delta,null)+'\n\ndata: '+chunk({},finish)+'\n\ndata: [DONE]\n\n');
+  });await new Promise(r=>server.listen(0,'127.0.0.1',r));
+  writeFileSync(join(agent,'models.json'),JSON.stringify({providers:{fixture:{baseUrl:`http://127.0.0.1:${server.address().port}/v1`,api:'openai-completions',apiKey:'fixture',models:[{id:'flint-fixture',name:'Fixture',reasoning:false,input:['text'],contextWindow:32768,maxTokens:liveModel?4096:2048,cost:{input:0,output:0,cacheRead:0,cacheWrite:0}}]}}}));
+  broker=await serveDelegation(manager,join(root,'plan.sock'));
+  const result=await runProcess('pi',['--model','fixture/flint-fixture','-e',extension,'-p','continue'],work,{timeout:liveModel?100000:18000,env:{...process.env,AGENTBOX_CHECKPOINT_WORKERS:'1',AGENTBOX_STRUCTURED_REPAIR:'1',PI_CODING_AGENT_DIR:agent,AGENTBOX_PLAN_SOCKET:broker.socket}});
+  assert.equal(result.code,0,result.out+result.err);
+  if(scenario!=='valid'){
+   assert.equal(manager.status().active,'001');assert.equal(readFileSync(join(work,'answer.py'),'utf8'),source);assert.equal(readFileSync(join(work,'test_answer.py'),'utf8'),tests+'\n');assert.equal(checkCount,1);assert.equal(count,6,'three failed workers stop without a fourth retry');assert.doesNotMatch(result.out+result.err,/Extension error|Operation aborted|operation was aborted/);assert.equal(Object.values(JSON.parse(readFileSync(stateFile)).workerRecoveries)[0].attempts,3);return;
+  }
+  assert.equal(manager.status().active,null,JSON.stringify({output:result.out+result.err,events,payloads:payloads.map(p=>({format:p.response_format,tools:p.tools?.map(t=>t.function.name),last:p.messages?.at(-1)})),state:manager.status()}));
+  assert.equal(readFileSync(join(work,'answer.py'),'utf8'),'def answer():\n    return 42\n');assert.equal(readFileSync(join(work,'test_answer.py'),'utf8'),tests+'\n');assert.equal(readFileSync(join(work,'user.txt'),'utf8'),'UNRELATED USER WORK');
+  assert.equal(checkCount,2,'actual assertion red and green, no speculative extra checks');
+  assert.deepEqual(JSON.parse(readFileSync(stateFile)).tasks[0].baseline,baseline);
+  assert.equal(payloads[3].response_format.json_schema.name,'scoped_line_edit');assert.equal(payloads[3].tools,undefined);assert.doesNotMatch(JSON.stringify(payloads[3].messages),/STALE_PATCH_LITERAL_BACKSLASH_N/);assert.match(JSON.stringify(payloads[3].messages),/HOST CHECKPOINT/);
+  assert.ok(events.some(e=>e.kind==='worker_checkpoint'&&e.data.failure.kind==='edit_mismatch'));assert.ok(events.some(e=>e.kind==='task_line_edit'));assert.equal(count,6);
+ }finally{if(liveRoot){writeFileSync(join(liveRoot,'receipts.json'),JSON.stringify({events,state:manager.status(),checkCount}),{mode:0o600});console.log('Live repair artifacts: '+liveRoot);}await broker?.close();if(server)await new Promise(r=>server.close(r));}
+});

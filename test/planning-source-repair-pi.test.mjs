@@ -34,7 +34,7 @@ for(const failure of ['import','syntax'])test(`real Pi focuses ${failure} repair
    res.writeHead(200,{'content-type':'text/event-stream'});res.end('data: '+chunk(delta,null)+'\n\ndata: '+chunk({},step?'tool_calls':'stop')+'\n\ndata: [DONE]\n\n');
   });await new Promise(r=>server.listen(0,'127.0.0.1',r));
   writeFileSync(join(agent,'models.json'),JSON.stringify({providers:{fixture:{baseUrl:`http://127.0.0.1:${server.address().port}/v1`,api:'openai-completions',apiKey:'fixture',models:[{id:'fixture',name:'Fixture',reasoning:false,input:['text'],contextWindow:32768,maxTokens:2048,cost:{input:0,output:0,cacheRead:0,cacheWrite:0}}]}}}));
-  const run=()=>runProcess('pi',['--model','fixture/fixture','-e',extension,'-p','continue'],work,{timeout:12000,env:{...process.env,PI_CODING_AGENT_DIR:agent,AGENTBOX_PLAN_SOCKET:broker.socket}});
+  const run=()=>runProcess('pi',['--model','fixture/fixture','-e',extension,'-p','continue'],work,{timeout:12000,env:{...process.env,PI_CODING_AGENT_DIR:agent,AGENTBOX_CHECKPOINT_WORKERS:"0",AGENTBOX_PLAN_SOCKET:broker.socket}});
   broker=await serveDelegation(manager,join(root,'plan.sock'));
   steps=[reconcile,{name:'task_check',args:{action:'red'}},...Array.from({length:6},(_,i)=>failure==='syntax'&&i===0?{name:'write',args:{path:join(work,'.venv','binding.py'),content:'x'}}:stale(i))];
   const first=await run();assert.equal(first.code,0,first.out+first.err);

@@ -4,6 +4,8 @@ Date: 2026-12-15 (Asia/Tokyo). Source baseline: main `679ff63`. This inventories
 
 The central design problem is accumulated control logic around a long-lived model conversation. Planning, research, source access, test evidence, tool schemas, output-limit continuation, compaction and stopping all interact. Many guards correctly prevent bad actions but leave the model without a usable next action. Subsequent patches have sometimes corrected one transition while another remained broken. Narrow passing tests and tiny model trials repeatedly overstated coverage of the real long-running workflow.
 
+Implementation follow-up: [bounded checkpoint recovery and measured failures](experiments/2026-12-15-checkpoint-workers.md) implements the failed-worker recovery slice. Statements below that describe an uninstalled proposal refer to this review’s original baseline; the full controller redesign and universal reliability remain unimplemented.
+
 ## Issue inventory
 
 Evidence abbreviations: [P](planning.md), [T](experiments/2026-12-14-task-repair.md), [I](experiments/2026-12-14-implementation-drift.md), [R](experiments/2026-12-14-bounded-source-recovery.md), [C](experiments/2026-12-14-wire-budget.md), [S](experiments/2026-12-14-scope-stop.md), [M](majorana.md), [D](experiments/delegation-startup-2026-12-13/README.md), [L](experiment-logging.md).

@@ -1,10 +1,14 @@
 import {askDelegation} from "../../lib/delegation.mjs";
 import {resolve,relative} from "node:path";
+import {checkpointPayload,structuredRepair,structuredRepairMessage} from "../../lib/worker-recovery.mjs";
+import {traceDecision} from "../../lib/trace.mjs";
 const READ=new Set(["read","view_file","find_text","grep","find","ls","web_search","web_fetch","kit_search","kit_card","package_info","code_explain","code_query","code_path","prior_art"]);
 export function installPlanning(pi,{env=process.env,cwd=process.cwd(),bash,write,read,ask=(request,signal)=>askDelegation(env.AGENTBOX_PLAN_SOCKET,{...request,seconds:900},signal)}={}) {
  if(!env.AGENTBOX_PLAN_SOCKET)return;
  let state,continuations=0,lastCall="",repeats=0,denials=0,halted=false,pendingUserInput=false,recordedInput,implementationTools,closed=false,lastLoadout,implementing=false,planningCalls=0,lastFailure="",visibleTools,revisionRequired=false;
  const reviewResearchCalls=new Set();
+ const workers=env.AGENTBOX_CHECKPOINT_WORKERS!=="0";
+ let checkpoint,checkpointOffset,episodeCalls=0,lastInput,lastTool,outputCut=false,repairAdapter;
  let pendingCheck;
  const repairInstruction=()=>{
   const repair=state?.executionProgress?.repair;
@@ -31,18 +35,39 @@ export function installPlanning(pi,{env=process.env,cwd=process.cwd(),bash,write
  });
  pi.on("session_shutdown",close);
  const stop=(ctx,reason)=>{halted=true;ctx?.ui?.notify?.(reason,"warning");return {block:true,terminate:true,reason};};
- const deny=(ctx,reason)=>++denials>=6?stop(ctx,"Planning stopped after six blocked calls without progress. Work is incomplete. "+reason):{block:true,reason};
- const boundedRead=()=>!!read&&(state?.executionProgress?.targetedReads??0)<8&&(state?.executionProgress?.targetedChars??0)<32000;
+ const recover=async(ctx,kind,message,path)=>{
+  if(!workers||!canImplement())return false;
+  if(checkpoint?.failure?.kind==="edit_mismatch"&&["no_action","output_limit"].includes(kind)){
+   path??=checkpoint.failure.path;kind="edit_mismatch";
+   message="Original edit was not applied. "+checkpoint.failure.message+"\nWorker failure: "+message;
+  }
+  try{
+   const result=await request({action:"worker_checkpoint",kind,message,...(path?{path}: {})});
+   if(!result.checkpoint)return false;
+   checkpoint=result.checkpoint;checkpointOffset=undefined;episodeCalls=0;denials=0;repeats=0;lastCall="";halted=false;
+   loadout();
+   ctx?.ui?.notify?.("Fresh worker checkpoint "+checkpoint.recovery.attempt+"/"+checkpoint.recovery.limit+": "+kind,"info");
+   return true;
+  }catch(e){lastFailure=e.message;return false;}
+ };
+ const deny=async(ctx,reason)=>{
+  if(++denials<6)return {block:true,reason};
+  if(await recover(ctx,"blocked",reason))return {block:true,reason:"The host replaced the failed worker context. Follow the current checkpoint; do not repeat this blocked call."};
+  return stop(ctx,"Planning stopped after six blocked calls without progress. Work is incomplete. "+reason+(lastFailure?"\n"+lastFailure:""));
+ };
+ const newRead=()=>(state?.executionProgress?.targetedReads??0)<8&&(state?.executionProgress?.targetedChars??0)<32000;
+ const boundedRead=()=>!!read&&(newRead()||state?.executionProgress?.readReceipts?.length>0);
  const sourceTarget=()=>canImplement()&&state?.executionProgress?.checkRepair?state.executionProgress.repair?.path:null;
  const loadout=()=>{
   if(closed||!pi.getActiveTools||!pi.setActiveTools)return;
   try{
-   implementationTools??=[...new Set([...pi.getActiveTools(),"plan",...(write?["write_task_test"]:[])])];
-   const desired=state.needsReview?implementationTools.filter(name=>name==="plan"||state.online&&!state.reviewResearch?.ready&&!state.reviewResearch?.exhausted&&["web_search","web_fetch"].includes(name)):
+   implementationTools??=[...new Set([...pi.getActiveTools(),"plan","task_edit",...(write?["write_task_test"]:[])])];
+   let desired=state.needsReview?implementationTools.filter(name=>name==="plan"||state.online&&!state.reviewResearch?.ready&&!state.reviewResearch?.exhausted&&["web_search","web_fetch"].includes(name)):
     state.needsRoadmap||state.needsBrief?["plan"]:
     revisionRequired?[...(boundedRead()?["read"]:[]),"task_patch",...((state.executionProgress?.revisionAttempts??0)<3?["task_replan"]:[]),...((state.executionProgress?.contextReads??0)<2?["task_context"]:[])]:
-    sourceTarget()?implementationTools.filter(name=>["edit","write"].includes(name)):
+    sourceTarget()?implementationTools.filter(name=>["edit","write","task_edit"].includes(name)):
     implementing?[...implementationTools.filter(name=>name!=="plan"&&name!=="task_check"&&name!=="task_context"&&name!=="task_replan"&&name!=="task_patch"&&(!state.forceEdit||name==="read"&&boundedRead()||!READ.has(name)&&!["bash","agent_task"].includes(name))),...(!awaitingEdit()?["task_check"]:[]),...(state.forceEdit&&(state.executionProgress?.contextReads??0)<2?["task_context"]:[])]:implementationTools.filter(name=>!["task_check","task_context","task_replan","task_patch"].includes(name));
+   desired=desired.filter(name=>name!=="task_edit"||!!checkpoint);
    const key=JSON.stringify(desired);
    if(key!==lastLoadout){
     // Keep callable tools registered so stale calls reach tool_call guards rather than bypassing them as unknown tools.
@@ -57,6 +82,7 @@ export function installPlanning(pi,{env=process.env,cwd=process.cwd(),bash,write
   let r;try{r=await ask(params,signal?AbortSignal.any([signal,lifetime.signal]):lifetime.signal);}catch(e){if(closed)throw cancelled();throw e;}
   if(closed)throw cancelled();
   if(!r.ok)throw Error(r.error||"Planning unavailable");state=r.result;
+  if(checkpoint&&checkpoint.task?.id!==state.active){checkpoint=undefined;checkpointOffset=undefined;episodeCalls=0;}
   if(previousProgress&&(state.executionProgress?.task!==previousProgress.task||state.executionProgress.calls<previousProgress.calls)){denials=0;planningCalls=0;lastFailure="";}
   if(state.needsReview||state.needsRoadmap||state.needsBrief||!state.active)implementing=false;
   revisionRequired=state.executionProgress?.task===state.active&&!!state.executionProgress?.blocker&&canImplement();
@@ -64,12 +90,23 @@ export function installPlanning(pi,{env=process.env,cwd=process.cwd(),bash,write
   if(syncTools)loadout();
   if(["reconcile","roadmap","prepare","propose","revise","red","verify","task_revise","task_patch"].includes(params.action)){denials=0;planningCalls=0;}return state;
  };
- on("before_provider_request",event=>{
+ on("before_provider_request",async(event,ctx)=>{
   const payload=event.payload;
+  if(workers&&!checkpoint&&canImplement()&&state.forceEdit&&Array.isArray(payload?.messages)&&((state.executionProgress?.contextReads??0)>=2||(state.executionProgress?.targetedReads??0)>=8)){
+   const resumed=await recover(ctx,"blocked","Resumed implementation with source allowances spent. Use current source and actual check diagnostics; do not repeat discovery or rewrite the task.",state.executionProgress?.repair?.path);
+   if(!resumed&&/Worker recovery exhausted/.test(lastFailure)){
+    stop(ctx,lastFailure);
+    return {...payload,tools:[],tool_choice:"auto",messages:[...payload.messages.filter(m=>["system","developer"].includes(m.role)),{role:"user",content:"The host stopped recovery. Report incomplete without tools: "+lastFailure}]};
+   }
+  }
   if(!visibleTools||!Array.isArray(payload?.tools))return;
   const allowed=new Set(visibleTools);
   const narrow=declaration=>{
-   if(sourceTarget()&&["edit","write"].includes(declaration.name)){
+   if(declaration.name==="read"&&!newRead()&&state?.executionProgress?.readReceipts?.length){
+    const key=declaration.parameters?"parameters":declaration.input_schema?"input_schema":null;
+    if(key)return {...declaration,description:(declaration.description??"")+" New-read allowance is exhausted. Reuse only a recorded path/offset/limit: "+JSON.stringify(state.executionProgress.readReceipts),[key]:{...declaration[key],properties:{...declaration[key].properties,path:{type:"string",enum:[...new Set(state.executionProgress.readReceipts.map(r=>r.path))]}}}};
+   }
+   if(sourceTarget()&&["edit","write","task_edit"].includes(declaration.name)){
     const key=declaration.parameters?"parameters":declaration.input_schema?"input_schema":null;
     if(key)return {...declaration,[key]:{...declaration[key],properties:{...declaration[key].properties,path:{type:"string",enum:[sourceTarget()],description:"Exact project-relative file reported by the current parser failure."}}}};
    }
@@ -121,6 +158,19 @@ export function installPlanning(pi,{env=process.env,cwd=process.cwd(),bash,write
   if(payload.systemInstruction?.parts)result.systemInstruction={...payload.systemInstruction,parts:payload.systemInstruction.parts.map(part=>typeof part.text==="string"?{...part,text:refresh(part.text)}:part)};
   const forced=payload.tool_choice?.function?.name??payload.tool_choice?.name;
   if(forced&&!allowed.has(forced))result.tool_choice=payload.tool_choice.type==="tool"?{type:"auto"}:"auto";
+  if(workers&&checkpoint&&canImplement()){
+   if(episodeCalls>=6&&!await recover(ctx,"boundary","Short worker episode ended; continue from current artifacts and check evidence.")){
+    stop(ctx,lastFailure||"Worker recovery unavailable; work remains incomplete.");
+    const final={...result,tools:[],tool_choice:"auto",messages:[...result.messages.filter(m=>["system","developer"].includes(m.role)),{role:"user",content:"The host stopped recovery. Do not claim completion or issue tools. Report this blocker: "+lastFailure}]};
+    repairAdapter=undefined;
+    return final;
+   }
+   checkpointOffset??=result.messages?.length;
+   const fresh=checkpointPayload(result,checkpoint,result.messages?.slice(checkpointOffset)??[])??result;
+   const adapter=env.AGENTBOX_STRUCTURED_REPAIR!=="0"?structuredRepair(fresh,checkpoint,ctx?.model):undefined;
+   repairAdapter=adapter?.file;
+   return adapter?.payload??fresh;
+  }
   return result;
  });
  const canImplement=()=>state?.active&&!state.needsReview&&!state.needsRoadmap&&!state.needsBrief&&!state.clarification?.waiting;
@@ -154,6 +204,7 @@ export function installPlanning(pi,{env=process.env,cwd=process.cwd(),bash,write
   }
  };
  pi.registerTool({name:"task_check",label:"Check active task",description:"Run the active task's declared acceptance checks. action red records a failing behavior test; verify checks implementation and advances only on success. Scope/specification blockers return to planning. This tool does not claim completion without real checks.",parameters:{type:"object",properties:{action:{type:"string",enum:["red","verify"]}}},execute:async(_id,params,signal,_update,ctx)=>{if(canImplement())enterImplementation();return checkTask(params.action??"verify",signal,ctx);}});
+ pi.registerTool({name:"task_edit",label:"Edit exact source lines",description:"Replace inclusive 1-based lines of an existing scoped file using its exact current SHA256. lines=[] deletes; end_line=start_line-1 inserts. Hash mismatch never applies. Keep code strings literal; do not double escape quotes. Run task_check after the edit.",parameters:{type:"object",properties:{path:{type:"string"},sha256:{type:"string"},start_line:{type:"integer",minimum:1},end_line:{type:"integer",minimum:0},lines:{type:"array",maxItems:200,items:{type:"string"}}},required:["path","sha256","start_line","end_line","lines"]},execute:async(_id,params,signal)=>{try{const r=await request({action:"task_edit",...params},signal);return {content:[{type:"text",text:JSON.stringify(r)+"\nLine edit applied; run the declared task_check."}]};}catch(e){return {isError:true,content:[{type:"text",text:e.message}]};}}});
  if(read)pi.registerTool({...read,description:read.description+" During implementation recovery, read explicit workspace source or validation dependencies, including files outside write scope. Limited to eight chunks / 32000 characters per unchanged artifact; at most 200 lines / 12000 characters per chunk. No probe scripts needed.",execute:async(id,params,signal,update,ctx)=>{
   try{
    await request({action:"progress",discovery:false},signal);
@@ -217,6 +268,7 @@ export function installPlanning(pi,{env=process.env,cwd=process.cwd(),bash,write
  on("input",async(event={})=>{
   if(event.source==="extension")return;
   pendingUserInput=true;recordedInput=undefined;continuations=0;lastCall="";repeats=0;denials=0;halted=false;planningCalls=0;implementing=false;lastFailure="";
+  checkpoint=undefined;checkpointOffset=undefined;episodeCalls=0;outputCut=false;repairAdapter=undefined;
   if(typeof event.text==="string"&&event.text.trim()){await request({action:"request",text:event.text,userInput:true});recordedInput=event.text;pendingUserInput=false;}
  });
 
@@ -227,12 +279,16 @@ export function installPlanning(pi,{env=process.env,cwd=process.cwd(),bash,write
  });
  on("tool_call",async (event,ctx)=>{
   if(halted)return stop(ctx,"Repeated tool loop stopped normally; work remains incomplete. Send a new instruction with a changed approach to retry.");
-  if(sourceTarget()&&!["edit","write"].includes(event.toolName))return deny(ctx,repairInstruction());
+  if(sourceTarget()&&!["edit","write","task_edit"].includes(event.toolName))return deny(ctx,repairInstruction());
   if(revisionRequired&&!(event.toolName==="read"&&boundedRead())&&!["task_patch","task_replan","task_context"].includes(event.toolName))return deny(ctx,"A verified specification blocker prevents this check. Use task_patch with include_files and test_files to repair the active task; task_context supplies current files and outside-scope drift. Repeating red/status cannot repair scope.");
   if(canImplement()&&awaitingEdit()&&(event.toolName==="task_check"||event.toolName==="plan"&&["red","verify"].includes(event.input?.action)))return deny(ctx,"These unchanged files already have a check result requiring an edit. Fix the reported source/test error or implement the recorded red with scoped edit/write; checks return after an artifact changes. Do not repeat red or verify without an edit.");
   const signature=JSON.stringify([event.toolName,event.input]);
+  lastInput=event.input;lastTool=event.toolName;
   repeats=signature===lastCall?repeats+1:1;lastCall=signature;
-  if(repeats>=4&&!(event.toolName==="plan"&&canImplement()&&repeats<6))return stop(ctx,"Repeated tool loop stopped normally: the same call kept repeating without progress. Work remains incomplete; change approach before retrying.");
+  if(repeats>=4&&!(event.toolName==="plan"&&canImplement()&&repeats<6)){
+   if(await recover(ctx,"tool_loop","Repeated identical "+event.toolName+" call without progress."))return {block:true,reason:"The repeated call was blocked. The next response uses a fresh host checkpoint; choose a different action."};
+   return stop(ctx,"Repeated tool loop stopped normally: the same call kept repeating without progress. Work remains incomplete; change approach before retrying."+(lastFailure?"\n"+lastFailure:""));
+  }
   if(event.toolName==="plan"){
    if(implementing&&!["red","verify"].includes(event.input?.action))return {block:true,reason:implementationNote()};
    if(event.input?.action==="status"&&++planningCalls>=3&&canImplement()){
@@ -269,7 +325,7 @@ export function installPlanning(pi,{env=process.env,cwd=process.cwd(),bash,write
    return deny(ctx,"File is outside the active task scope. This "+event.toolName+" call changes files; it cannot inspect them. Workspace: "+cwd+". Use project-relative write/edit paths from scope: "+task.files.slice(0,12).join(", ")+". "+(repairInstruction()||("Allowed test target: "+(testTarget()??"none declared")+". "+"Do not create inspection probes. "+(readable?"Native read can inspect explicit permitted workspace source files while its bounded allowance remains.":"Inspection allowance is exhausted; implement from the supplied source, then run the declared check.")))+(revisionRequired?" task_patch is available for the verified scope blocker.":" task_patch is unavailable without a host-verified scope blocker. Do not modify installed dependencies or expand scope for an inspection probe."));
   }}
   if(sourceTarget()&&(!path||relative(cwd,resolve(cwd,String(path))).replaceAll("\\","/")!==sourceTarget()))return deny(ctx,repairInstruction());
-  if(path&&["edit","write"].includes(event.toolName)&&task.tdd&&task.red?.current!==true&&!task.redAttempted){
+  if(path&&["edit","write","task_edit"].includes(event.toolName)&&task.tdd&&task.red?.current!==true&&!task.redAttempted){
    const p=relative(cwd,resolve(cwd,String(path))).replaceAll("\\","/");
    if(!task.test_files?.includes(p)){
     // Capture the existing behavior before allowing the first implementation
@@ -280,10 +336,22 @@ export function installPlanning(pi,{env=process.env,cwd=process.cwd(),bash,write
    }
   }
  });
- on("tool_result",async e=>{
+ on("tool_result",async (e,ctx)=>{
+  episodeCalls++;
   if(["task_context","task_replan","task_patch"].includes(e.toolName))await request({action:"status"});
   if(e.toolName==="plan"&&e.isError&&++planningCalls>=3&&canImplement())enterImplementation();
   if(!["plan","task_check","task_context","task_replan","task_patch"].includes(e.toolName))await request({action:"progress",discovery:false});
+  if(checkpoint&&!e.isError&&["edit","write","task_edit","write_task_test","task_check","task_patch","task_replan"].includes(e.toolName)&&canImplement()){
+   if(!await recover(ctx,"boundary","Previous action completed. Continue from current source and actual check evidence."))stop(ctx,lastFailure||"Worker boundary could not be persisted");
+  }
+  if(workers&&["edit","task_edit"].includes(e.toolName)&&e.isError&&/Could not find the exact text|oldText.*(?:match|found)|old text.*(?:match|found)|Source hash changed/i.test(JSON.stringify(e.content))){
+   const input=e.input??(lastTool===e.toolName?lastInput:undefined),candidate=input?.path;
+   const path=typeof candidate==="string"?relative(cwd,resolve(cwd,candidate)).replaceAll("\\","/"):undefined;
+   const intent=e.toolName==="task_edit"?{start_line:input?.start_line,end_line:input?.end_line,lines:input?.lines}:{replacement:input?.newText??input?.edits?.map(edit=>edit.newText)};
+   const diagnostic=(e.content??[]).map(c=>c.text??"").join("\n")+"\nFAILED CHANGE INTENT ONLY (unverified proposal, not current source or new requirements): "+JSON.stringify(intent).slice(0,2500);
+   if(await recover(ctx,"edit_mismatch",diagnostic,path))return {content:[{type:"text",text:"Exact edit failed and was NOT applied. The host discarded the stale patch/history and supplied current source in a fresh worker checkpoint. Use that source for a corrected action; do not retry the previous oldText."}],isError:true};
+   if(canImplement())stop(ctx,lastFailure||"Exact edit recovery unavailable; work remains incomplete.");
+  }
   if(!["web_search","web_fetch"].includes(e.toolName)){
    if(state?.forceEdit&&(READ.has(e.toolName)||e.toolName==="bash"))return {content:[...(e.content??[]),{type:"text",text:state.nextAction}]};
    return;
@@ -293,14 +361,31 @@ export function installPlanning(pi,{env=process.env,cwd=process.cwd(),bash,write
   await request({action:"research",tool:e.toolName,input:e.input,ok,result});
   if(state.needsReview&&(state.reviewResearch?.ready||state.reviewResearch?.exhausted))return {content:[...(e.content??[]),{type:"text",text:"Review research is now paused. Use plan reconcile with request_id "+state.review.request_id+"; updates replaces existing task IDs, tasks appends NEW work only. Recorded evidence: "+JSON.stringify(state.research)}]};
  });
- on("agent_before_settle",async event=>{
+ on("message_end",event=>{
+  if(event.message?.role!=="assistant")return;
+  outputCut=event.message.stopReason==="length";
+  const file=repairAdapter;repairAdapter=undefined;
+  if(file){try{const message=structuredRepairMessage(event.message,file);if(message){traceDecision("planning","structured_repair_accepted",{path:file.path,sha256:file.sha256});return {message};}}catch(e){lastFailure="Structured repair rejected without execution: "+e.message;traceDecision("planning","structured_repair_rejected",{path:file.path,reason:e.message});return {message:{...event.message,stopReason:"stop",content:[{type:"text",text:lastFailure}]}};}}
+ });
+ const resumeEntries=event=>[...(event.entries??[]),{type:"custom_message",customType:"worker-checkpoint",display:true,content:"The host prepared a fresh checkpoint for the same unfinished task. Act on the current source and recorded failure; do not repeat the previous proposal."}];
+ on("agent_before_settle",async (event,ctx)=>{
   if(halted)return {continue:false,entries:event.entries??[]};
   await request({action:"status"},undefined,false);
   if(state.clarification?.waiting)return {continue:false,entries:event.entries??[]};
+  if(outputCut&&canImplement()){
+   outputCut=false;
+   if(await recover(undefined,"output_limit","Previous worker exhausted its output without completing the task; discard carried thinking."))return {continue:true,entries:resumeEntries(event)};
+   if(workers){halted=true;return {continue:false,entries:event.entries??[]};}
+  }
   if(event.continue||event.outcome!=="completed")return;
-  if((!state.needsReview&&!state.active&&state.tasks?.length)||continuations++>=2)return;
+  if(!state.needsReview&&!state.active&&state.tasks?.length)return;
+  if(continuations++>=2){stop(ctx,"Worker continuation allowance exhausted. Work remains incomplete. "+(lastFailure||state.nextAction));return {continue:false,entries:event.entries??[]};}
   if(implementing){
-   if(awaitingEdit())return {continue:true,entries:[...(event.entries??[]),{type:"custom_message",customType:"planning",display:true,content:(lastFailure||"Red is recorded for unchanged files.")+"\nChecks are paused until a scoped artifact changes. Use edit/write to repair or implement; do not repeat checks."}]};
+   if(awaitingEdit()){
+    if(workers&&await recover(undefined,"no_action",lastFailure||"Worker ended without the required scoped edit."))return {continue:true,entries:resumeEntries(event)};
+    if(workers&&lastFailure){halted=true;return {continue:false,entries:event.entries??[]};}
+    return {continue:true,entries:[...(event.entries??[]),{type:"custom_message",customType:"planning",display:true,content:(lastFailure||"Red is recorded for unchanged files.")+"\nChecks are paused until a scoped artifact changes. Use edit/write to repair or implement; do not repeat checks."}]};
+   }
    const checked=await checkTask("verify");
    if(!checked.isError&&!state.active)return {continue:false,entries:event.entries??[]};
    return {continue:true,entries:[...(event.entries??[]),{type:"custom_message",customType:"planning",display:true,content:checked.content.map(c=>c.text).join("\n")}]};

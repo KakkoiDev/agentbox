@@ -207,4 +207,4 @@ For single-command Majorana startup and automatic or requested child tasks, see 
 
 Planning and verified publication: see [the workflow guide](docs/planning.md). Native parents plan by default; `--no-plan` skips it, and `--auto-git` publishes verified tasks.
 
-Reliability review: [issue inventory, current Mermaid flow and checkpoint-worker proposal](docs/agentbox-reliability-review.md). This distinguishes repaired mechanisms from remaining model/workflow failures; automatic checkpoint-worker rotation is a proposal, not the current default.
+Reliability review: [issue inventory, current Mermaid flow and checkpoint-worker proposal](docs/agentbox-reliability-review.md). This distinguishes repaired mechanisms from remaining model/workflow failures. [Bounded checkpoint recovery](docs/experiments/2026-12-15-checkpoint-workers.md) now refreshes failed worker context while preserving host evidence and retry limits; broader controller convergence remains future work.
