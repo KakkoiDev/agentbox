@@ -126,3 +126,10 @@ under `/tmp/agentbox-*`; source/private traces are not published.
    does not establish the requested behavior or meaningful tests.
 6. Check interaction effects: the prefill worked for native tools but broke
    constrained JSON. Keep narrow boundaries and an explicit disable switch.
+
+## Subsequent live failure
+
+The next Nav session confirmed this prefill was loaded, but repeated invalid
+line edits and then stalled at the output cap. See
+[worker-length retry ownership](2026-12-15-worker-length-ownership.md) for the
+observed failure, the real Pi regression and the failed native-tool replay.

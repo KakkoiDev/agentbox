@@ -6,7 +6,7 @@ import {createHash} from 'node:crypto';
 import {tempDir} from './temp-dir.mjs';
 import {createWorkflow} from '../lib/workflow.mjs';
 import {checkpointPayload,workerInference,structuredRepair,structuredRepairMessage} from '../lib/worker-recovery.mjs';
-import {replaceLines} from '../lib/line-edit.mjs';
+import {replaceLines,lineEditSchema} from '../lib/line-edit.mjs';
 const hash=s=>createHash('sha256').update(s).digest('hex');
 test('failed local Flint workers prefill closed thinking and bound the actual output field without changing normal requests',()=>{
  const payload={messages:[{role:'developer',content:'policy'}],reasoning_effort:'high',max_completion_tokens:16384};
@@ -48,10 +48,19 @@ test('planning provider boundary applies Flint prefill on a persisted failed res
  installPlanning({on:(n,f)=>hooks[n]=f,registerTool:()=>{},getActiveTools:()=>active,setActiveTools:n=>active=n},{cwd:work,env:{AGENTBOX_PLAN_SOCKET:'fixture'},ask:async p=>({ok:true,result:await manager.run(p)})});
  const system=await hooks.before_agent_start({systemPrompt:'PRESERVE POLICY'});
  const payload={messages:[{role:'developer',content:system.systemPrompt},{role:'user',content:'continue'}],tools:active.map(name=>({type:'function',function:{name}})),max_completion_tokens:16384,reasoning_effort:'high'};
- const result=await hooks.before_provider_request({payload},{model:{id:'flint-1.1:40b',api:'openai-completions',baseUrl:'http://127.0.0.1:11434/v1'}});
+ const result=await hooks.before_provider_request({payload},{model:{id:'flint-1.1:40b',api:'openai-completions',baseUrl:'http://127.0.0.1:11434/v1',contextWindow:32768,maxTokens:8192}});
  assert.deepEqual(result.messages.at(-1),{role:'assistant',content:'<think></think>\n'});
  assert.match(result.messages[0].content,/PRESERVE POLICY/);assert.match(JSON.stringify(result.messages),/HOST CHECKPOINT/);
  assert.equal(result.max_tokens,4096);assert.equal(payload.messages.at(-1).role,'user');
+ assert.ok(!result.tools.some(t=>t.function.name==='task_edit'));
+ await hooks.message_end({message:{role:'assistant',stopReason:'length',usage:{input:1000,output:4096,cacheRead:0,cacheWrite:0}}});
+ assert.deepEqual(await hooks.session_before_compact({reason:'overflow',willRetry:true}),{cancel:true});
+ assert.equal(await hooks.session_before_compact({reason:'manual',willRetry:false}),undefined);
+ assert.equal(await hooks.session_before_compact({reason:'threshold',willRetry:false}),undefined);
+ await hooks.message_end({message:{role:'assistant',stopReason:'length',usage:{input:28000,output:4096,cacheRead:0,cacheWrite:0}}});
+ assert.equal(await hooks.session_before_compact({reason:'overflow',willRetry:true}),undefined,'real pressure keeps compaction');
+ await hooks.message_end({message:{role:'assistant',stopReason:'length'}});
+ assert.equal(await hooks.session_before_compact({reason:'overflow',willRetry:true}),undefined,'missing usage is not proof of spare context');
  const after=JSON.parse(readFileSync(stateFile));
  assert.deepEqual(after.tasks[0],before.tasks[0]);assert.deepEqual(after.executionProgress,before.executionProgress);
  assert.equal(Object.values(after.workerRecoveries)[0].attempts,1);
@@ -92,6 +101,13 @@ test('line editing rejects invalid ranges, newlines, no-ops, stale hashes and su
  const source='one\ntwo\nthree\n',base={sha256:hash(source),start_line:2,end_line:2,lines:[]};
  assert.equal(replaceLines(source,base),'one\nthree\n');assert.equal(replaceLines(source,{...base,end_line:1,lines:['insert']}),'one\ninsert\ntwo\nthree\n');
  for(const extra of [{start_line:0},{end_line:99},{end_line:-1},{lines:['bad\nline']},{lines:['two']},{sha256:'x'},{lines:[1]}])assert.throws(()=>replaceLines(source,{...base,...extra}));
+});
+test('line-edit schemas bound ranges to the exact supplied source and preserve insertion at EOF',()=>{
+ const file={path:'app.py',content:'one\ntwo\n',sha256:hash('one\ntwo\n')},schema=lineEditSchema(file);
+ assert.equal(schema.properties.start_line.maximum,4);assert.equal(schema.properties.end_line.maximum,3);
+ assert.deepEqual(schema.properties.path.enum,['app.py']);assert.deepEqual(schema.properties.sha256.enum,[file.sha256]);
+ assert.equal(replaceLines(file.content,{sha256:file.sha256,start_line:4,end_line:3,lines:['last']}),'one\ntwo\n\nlast');
+ assert.throws(()=>replaceLines(file.content,{sha256:file.sha256,start_line:1,end_line:200,lines:['replacement']}),/Invalid line edit/);
 });
 test('fresh payload preserves higher-priority instructions, literal source and only the current episode',()=>{
  const checkpoint={intent:'keep requirements',context:{files:[{path:'a.py',content:'x = "a"\ny = 2\n'}]}};

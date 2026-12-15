@@ -1,6 +1,7 @@
 import {askDelegation} from "../../lib/delegation.mjs";
 import {resolve,relative} from "node:path";
 import {checkpointPayload,workerInference,structuredRepair,structuredRepairMessage} from "../../lib/worker-recovery.mjs";
+import {lineEditSchema} from "../../lib/line-edit.mjs";
 import {traceDecision} from "../../lib/trace.mjs";
 const SOURCE_READ=new Set(["read","grep"]);
 const READ=new Set(["read","view_file","find_text","grep","find","ls","web_search","web_fetch","kit_search","kit_card","package_info","code_explain","code_query","code_path","prior_art"]);
@@ -10,7 +11,7 @@ export function installPlanning(pi,{env=process.env,cwd=process.cwd(),bash,write
  const reviewResearchCalls=new Set();
  const workers=env.AGENTBOX_CHECKPOINT_WORKERS!=="0";
  let checkpoint,checkpointOffset,lastInput,lastTool,outputCut=false,repairAdapter,repairRejected,protocolFailure,removeWorkerOwner;
- let pendingCheck,planningPrompt;
+ let pendingCheck,planningPrompt,workerRequest,lastWorkerUsage;
  const repairInstruction=()=>{
   const repair=state?.executionProgress?.repair;
   if(!repair)return checkpoint?.recovery?.repairPath?"The constrained repair was rejected. Use native edit/write for "+checkpoint.recovery.repairPath+" from the supplied current source and actual task/check diagnostics. Do not inspect or repeat the rejected proposal.":"";
@@ -74,7 +75,7 @@ export function installPlanning(pi,{env=process.env,cwd=process.cwd(),bash,write
     checkDue()?["task_check"]:
     sourceTarget()?implementationTools.filter(name=>["edit","write","task_edit"].includes(name)&&!(name==="task_edit"&&checkpoint?.recovery?.repairMode==="native")):
     implementing?[...implementationTools.filter(name=>name!=="plan"&&name!=="task_check"&&name!=="task_context"&&name!=="task_replan"&&name!=="task_patch"&&(!state.forceEdit||SOURCE_READ.has(name)&&boundedRead()||!READ.has(name)&&!["bash","agent_task"].includes(name))),...(!awaitingEdit()?["task_check"]:[]),...(state.forceEdit&&(state.executionProgress?.contextReads??0)<2?["task_context"]:[])]:implementationTools.filter(name=>!["task_check","task_context","task_replan","task_patch"].includes(name));
-   desired=desired.filter(name=>(name!=="task_edit"||!!checkpoint&&checkpoint.recovery?.repairMode!=="native")&&(name!=="grep"||canImplement()&&state.forceEdit&&boundedRead()&&!sourceTarget()));
+   desired=desired.filter(name=>(name!=="task_edit"||checkpoint?.failure?.kind==="edit_mismatch"&&checkpoint.recovery?.repairMode!=="native"&&checkpoint.context?.files?.some(f=>f.path===checkpoint.failure.path&&typeof f.content==="string"&&!f.truncated&&f.offset===0))&&(name!=="grep"||canImplement()&&state.forceEdit&&boundedRead()&&!sourceTarget()));
    const key=JSON.stringify(desired);
    if(key!==lastLoadout){
     // Keep callable tools registered so stale calls reach tool_call guards rather than bypassing them as unknown tools.
@@ -109,6 +110,10 @@ export function installPlanning(pi,{env=process.env,cwd=process.cwd(),bash,write
   if(!visibleTools||!Array.isArray(payload?.tools))return;
   const allowed=new Set(visibleTools);
   const narrow=declaration=>{
+   if(declaration.name==="task_edit"){
+    const file=checkpoint?.context?.files?.find(f=>f.path===checkpoint.failure?.path),key=declaration.parameters?"parameters":declaration.input_schema?"input_schema":null;
+    if(file&&key)return {...declaration,[key]:lineEditSchema(file)};
+   }
    if(SOURCE_READ.has(declaration.name)&&!newRead()&&state?.executionProgress?.readReceipts?.length){
     const key=declaration.parameters?"parameters":declaration.input_schema?"input_schema":null;
     if(key)return {...declaration,description:(declaration.description??"")+" New-read allowance is exhausted. Reuse only a recorded path/offset/limit: "+JSON.stringify(state.executionProgress.readReceipts),[key]:{...declaration[key],properties:{...declaration[key].properties,path:{type:"string",enum:[...new Set(state.executionProgress.readReceipts.map(r=>r.path))]}}}};
@@ -187,10 +192,22 @@ export function installPlanning(pi,{env=process.env,cwd=process.cwd(),bash,write
    repairAdapter=adapter?.file;
    const wire=adapter?.payload??fresh;
    const inferred=env.AGENTBOX_WORKER_PREFILL==="0"?wire:workerInference(wire,checkpoint,ctx?.model);
+   workerRequest={limit:inferred.max_tokens??inferred.max_completion_tokens,desired:ctx?.model?.maxTokens,window:ctx?.model?.contextWindow};lastWorkerUsage=undefined;
    if(inferred!==wire)traceDecision("planning","worker_prefill",{model:ctx.model.id,task:checkpoint.task?.id,attempt:checkpoint.recovery?.attempt,max_tokens:inferred.max_tokens});
    return inferred;
   }
   return result;
+ });
+ on("session_before_compact",event=>{
+  // Pi's length recovery precedes agent_before_settle. An intentional worker
+  // cap with measured room belongs to our durable retry controller, not an
+  // automatic compact-and-retry that can bypass its exhausted failure ledger.
+  if(workers&&checkpoint&&canImplement()&&outputCut&&event.reason==="overflow"&&event.willRetry&&
+     Number.isFinite(workerRequest?.limit)&&workerRequest.limit>0&&workerRequest.limit<=4096&&workerRequest.limit<workerRequest.desired&&
+     Number.isFinite(lastWorkerUsage)&&lastWorkerUsage>0&&Number.isFinite(workerRequest.window)&&lastWorkerUsage+4096<workerRequest.window){
+   traceDecision("planning","worker_length_owned",{limit:workerRequest.limit,tokens:lastWorkerUsage,window:workerRequest.window});
+   return {cancel:true};
+  }
  });
  const canImplement=()=>state?.active&&!state.needsReview&&!state.needsRoadmap&&!state.needsBrief&&!state.clarification?.waiting;
  // Keep-going may interrupt a thinking-only request, but this controller owns
@@ -316,6 +333,7 @@ export function installPlanning(pi,{env=process.env,cwd=process.cwd(),bash,write
   return {systemPrompt};
  });
  on("tool_call",async (event,ctx)=>{
+  if(event.toolName==="task_edit"&&!visibleTools?.includes("task_edit"))return deny(ctx,"Hash line editing is not available for this worker. Use ordinary scoped edit/write from the supplied current source. Line editing is reserved for an exact-edit recovery with a known file and bounded range.");
   if(checkpoint?.recovery?.repairMode==="native"&&event.toolName==="task_edit")return deny(ctx,"Hash line edits are paused after a malformed or rejected call. Use ordinary scoped edit/write with complete valid arguments.");
   if(halted)return stop(ctx,"Repeated tool loop stopped normally; work remains incomplete. Send a new instruction with a changed approach to retry.");
   if(checkDue()&&!prerequisiteRed(event)&&event.toolName!=="task_check"&&!(event.toolName==="plan"&&["red","verify"].includes(event.input?.action)))return deny(ctx,"A scoped artifact changed and a declared check is due. Run task_check now; inspection and further edits resume after its actual result.");
@@ -399,6 +417,8 @@ export function installPlanning(pi,{env=process.env,cwd=process.cwd(),bash,write
  on("message_end",event=>{
   if(event.message?.role!=="assistant")return;
   outputCut=event.message.stopReason==="length";
+  const usage=event.message.usage;
+  lastWorkerUsage=usage?usage.input+usage.output+(usage.cacheRead??0)+(usage.cacheWrite??0):undefined;
   protocolFailure=event.message.stopReason==="error"&&/invalid tool call arguments|does not match the expected [\w-]+ format|failed to parse tool call/i.test(String(event.message.errorMessage??""))?String(event.message.errorMessage).slice(-1000):undefined;
   const file=repairAdapter;repairAdapter=undefined;
   if(file){try{const message=structuredRepairMessage(event.message,file);if(message){traceDecision("planning","structured_repair_accepted",{path:file.path,sha256:file.sha256});return {message};}}catch(e){if(!/native or embedded tool call/.test(e.message))repairRejected={path:file.path,message:e.message};lastFailure="Structured repair rejected without execution: "+e.message;traceDecision("planning","structured_repair_rejected",{path:file.path,reason:e.message});return {message:{...event.message,stopReason:"stop",content:[{type:"text",text:lastFailure}]}};}}
