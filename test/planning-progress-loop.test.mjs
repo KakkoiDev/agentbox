@@ -181,8 +181,8 @@ test('bounded dependency reads enforce text, path, chunk and persistent characte
  // A remainder shorter than one line is a bounded failure, never another full chunk.
  await assert.rejects(manager.run({action:'task_read',path:'validation/large.py',offset:10}),/allowance/);
  const resumed=make();await resumed.run({action:'reconcile',request_id:resumed.status().review.request_id,decision:'continue',summary:'Same request'});assert.equal(resumed.status().executionProgress.targetedChars,state.targetedChars);
- // Cached admission cannot return more bytes after other reads consume the allowance.
- const replay=await resumed.run({action:'task_read',path:'validation/large.py',offset:2,limit:2});assert.equal(replay.read.content,first.read.content);
+ // Cached admission cannot reopen an exhausted delivery limit after restart.
+ await assert.rejects(resumed.run({action:'task_read',path:'validation/large.py',offset:2,limit:2}),/already delivered twice/);
  writeFileSync(join(work,'answer.py'),'pass\n');await resumed.run({action:'progress'});assert.equal(resumed.status().executionProgress.targetedReads,0);assert.equal(resumed.status().executionProgress.checkDue,true);
 });
 
@@ -273,7 +273,7 @@ test('bounded literal source search locates dependency symbols and keeps its que
  const no=await manager.run({...args,pattern:'title.*'});assert.equal(no.read.content,'','literal text, not a regex');assert.equal(no.read.truncated,false);
  await assert.rejects(manager.run({...args,pattern:''}),/literal/);
  const resumed=make();await resumed.run({action:'reconcile',request_id:resumed.status().review.request_id,decision:'continue',summary:'same task'});
- assert.equal((await resumed.run(args)).read.reusedAllowance,true);
+ await assert.rejects(resumed.run(args),/already delivered twice/);
 });
 
 test('checking changed artifacts consumes the pending check instead of rearming it from an old fingerprint',async()=>{
@@ -291,4 +291,24 @@ test('checking changed artifacts consumes the pending check instead of rearming 
  assert.equal(manager.status().executionProgress.checkDue,false);
  assert.equal(manager.status().executionProgress.checkRepair,true);
  assert.equal(checks,3);assert.deepEqual(JSON.parse(readFileSync(stateFile)).tasks[0].baseline,baseline);
+});
+
+test('alternating identical source reads remain bounded across checkpoint, restart and alias paths',async()=>{
+ const {work,manager,make,stateFile}=await fixture();
+ await manager.run({action:'red'});
+ for(let i=0;i<8;i++)await manager.run({action:'progress',discovery:true});
+ const before=JSON.parse(readFileSync(stateFile));
+ for(let round=0;round<2;round++)for(const path of ['answer.py','test_answer.py'])await manager.run({action:'task_read',path});
+ await manager.run({action:'worker_checkpoint',kind:'boundary',message:'Retain all read receipts.'});
+ const resumed=make();await resumed.run({action:'reconcile',request_id:resumed.status().review.request_id,decision:'continue',summary:'same request'});
+ for(const path of ['answer.py',join(work,'test_answer.py')])await assert.rejects(resumed.run({action:'task_read',path}),/already delivered twice/);
+ assert.equal(resumed.status().executionProgress.targetedReads,2);
+ assert.ok(resumed.status().executionProgress.readReceipts.every(r=>r.deliveriesRemaining===0));
+ const after=JSON.parse(readFileSync(stateFile));assert.deepEqual(after.tasks,before.tasks);assert.equal(after.executionProgress.calls,8);
+ assert.equal(Object.values(after.workerRecoveries)[0].attempts,0);
+ // Missing evidence is still accessible, even outside write scope.
+ const dependency=await resumed.run({action:'task_read',path:'validation/scenarios.py'});assert.match(dependency.read.content,/REQUIRED/);
+ // Real scoped progress resets the receipts, not merely restarting the worker.
+ writeFileSync(join(work,'answer.py'),'def answer():\n    return 42\n');await resumed.run({action:'progress'});
+ assert.equal(resumed.status().executionProgress.targetedReads,0);assert.equal(resumed.status().executionProgress.checkDue,true);
 });
