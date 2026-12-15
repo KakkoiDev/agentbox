@@ -89,3 +89,6 @@ Validation at deployment preparation: 383 deterministic tests passed, zero skipp
 
 
 Boundary-accounting correction: [incident, regression and trace-backed migration](2026-12-15-boundary-accounting.md). Routine resume/completed-action checkpoints do not consume failed retries. A separate persistent 24-tool-result limit closes inspection until an actual artifact changes; periodic read-only context resets were removed.
+
+
+Follow-up: [Flint thinking-only worker investigation and prefill repair](2026-12-15-flint-worker-prefill.md). The local template ignored reasoning-effort changes; native failed-worker retries now use the measured prefill control, with grammar requests excluded. This is a liveness repair, not evidence that Nav is complete.

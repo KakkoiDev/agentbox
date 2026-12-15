@@ -5,9 +5,30 @@ import {join} from 'node:path';
 import {createHash} from 'node:crypto';
 import {tempDir} from './temp-dir.mjs';
 import {createWorkflow} from '../lib/workflow.mjs';
-import {checkpointPayload,structuredRepair,structuredRepairMessage} from '../lib/worker-recovery.mjs';
+import {checkpointPayload,workerInference,structuredRepair,structuredRepairMessage} from '../lib/worker-recovery.mjs';
 import {replaceLines} from '../lib/line-edit.mjs';
 const hash=s=>createHash('sha256').update(s).digest('hex');
+test('failed local Flint workers prefill closed thinking and bound the actual output field without changing normal requests',()=>{
+ const payload={messages:[{role:'developer',content:'policy'}],reasoning_effort:'high',max_completion_tokens:16384};
+ const model={id:'flint-1.1:40b-test',api:'openai-completions',baseUrl:'http://127.0.0.1:11434/v1'};
+ const checkpoint={failure:{kind:'output_limit'},recovery:{attempt:1}};
+ const result=workerInference(payload,checkpoint,model);
+ assert.equal(result.reasoning_effort,'high');assert.equal(result.temperature,0);assert.equal(result.max_tokens,4096);assert.equal(result.max_completion_tokens,4096);
+ assert.equal(payload.reasoning_effort,'high');assert.equal(payload.max_tokens,undefined);assert.equal(payload.messages.length,1);
+ assert.deepEqual(result.messages.at(-1),{role:'assistant',content:'<think></think>\n'});assert.deepEqual(result.messages[0],payload.messages[0]);
+ assert.equal(workerInference(result,checkpoint,model),result);
+ const assistant={...payload,messages:[{role:'assistant',content:'Real response'}]};assert.equal(workerInference(assistant,checkpoint,model),assistant);
+ // The installed server cannot combine assistant prefill with constrained JSON.
+ for(const extra of [{response_format:{type:'json_schema'}},{grammar:'root ::= "OK"'},{tool_choice:'required'}]){
+  const constrained={...payload,...extra};assert.equal(workerInference(constrained,checkpoint,model),constrained);
+ }
+ const smaller=workerInference({...payload,max_tokens:700,max_completion_tokens:900},checkpoint,model);
+ assert.equal(smaller.max_tokens,700);assert.equal(smaller.max_completion_tokens,700);
+ for(const [cp,m] of [[undefined,model],[checkpoint,{...model,id:'other'}],[checkpoint,{...model,id:'flint-2:40b'}],[checkpoint,{...model,baseUrl:'https://api.example/v1'}],[checkpoint,{...model,baseUrl:'http://127.0.0.1:8080/v1'}],[checkpoint,{...model,api:'anthropic-messages'}]])assert.equal(workerInference(payload,cp,m),payload);
+ for(const kind of ['resume','boundary'])assert.equal(workerInference(payload,{failure:{kind},recovery:{attempt:0}},model).messages.at(-1).content,'<think></think>\n','routine checkpoints must not reenter the ineffective thinking strategy');
+ assert.equal(workerInference({...payload,max_completion_tokens:-1},checkpoint,model).max_tokens,undefined);
+ assert.equal(workerInference(payload,{failure:{kind:'resume'},recovery:{attempt:2}},model).messages.at(-1).role,'assistant');
+});
 async function fixture(){
  const work=tempDir('ab-worker-'),stateFile=join(tempDir('ab-worker-host-'),'state.json');
  writeFileSync(join(work,'answer.py'),'def answer():\n    return 0\n',{mode:0o755});
@@ -17,6 +38,24 @@ async function fixture(){
  await manager.run({action:'prepare',intent:'Return 42',tasks:[{title:'Return 42',kind:'code',files:['answer.py','test_answer.py','src/'],test_files:['test_answer.py'],done_when:'answer returns 42',checks:[{argv:['pytest','test_answer.py']}]}]});
  return {work,stateFile,make,manager};
 }
+test('planning provider boundary applies Flint prefill on a persisted failed resume and preserves host evidence',async()=>{
+ const {installPlanning}=await import('../extensions/planning/planning.mjs');
+ const {work,manager,stateFile}=await fixture();
+ for(let i=0;i<8;i++)await manager.run({action:'progress',discovery:true});
+ await manager.run({action:'task_context'});await manager.run({action:'task_context'});
+ await manager.run({action:'worker_checkpoint',kind:'output_limit',message:'thinking timed out'});
+ const before=JSON.parse(readFileSync(stateFile)),hooks={};let active=['edit','write','bash'];
+ installPlanning({on:(n,f)=>hooks[n]=f,registerTool:()=>{},getActiveTools:()=>active,setActiveTools:n=>active=n},{cwd:work,env:{AGENTBOX_PLAN_SOCKET:'fixture'},ask:async p=>({ok:true,result:await manager.run(p)})});
+ const system=await hooks.before_agent_start({systemPrompt:'PRESERVE POLICY'});
+ const payload={messages:[{role:'developer',content:system.systemPrompt},{role:'user',content:'continue'}],tools:active.map(name=>({type:'function',function:{name}})),max_completion_tokens:16384,reasoning_effort:'high'};
+ const result=await hooks.before_provider_request({payload},{model:{id:'flint-1.1:40b',api:'openai-completions',baseUrl:'http://127.0.0.1:11434/v1'}});
+ assert.deepEqual(result.messages.at(-1),{role:'assistant',content:'<think></think>\n'});
+ assert.match(result.messages[0].content,/PRESERVE POLICY/);assert.match(JSON.stringify(result.messages),/HOST CHECKPOINT/);
+ assert.equal(result.max_tokens,4096);assert.equal(payload.messages.at(-1).role,'user');
+ const after=JSON.parse(readFileSync(stateFile));
+ assert.deepEqual(after.tasks[0],before.tasks[0]);assert.deepEqual(after.executionProgress,before.executionProgress);
+ assert.equal(Object.values(after.workerRecoveries)[0].attempts,1);
+});
 test('worker source and persistent failure limit survive restart without refreshing scope, baseline, red or discovery',async()=>{
  const {work,stateFile,make,manager}=await fixture();
  for(let i=0;i<8;i++)await manager.run({action:'progress',discovery:true});

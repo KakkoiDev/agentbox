@@ -1,6 +1,6 @@
 import {askDelegation} from "../../lib/delegation.mjs";
 import {resolve,relative} from "node:path";
-import {checkpointPayload,structuredRepair,structuredRepairMessage} from "../../lib/worker-recovery.mjs";
+import {checkpointPayload,workerInference,structuredRepair,structuredRepairMessage} from "../../lib/worker-recovery.mjs";
 import {traceDecision} from "../../lib/trace.mjs";
 const SOURCE_READ=new Set(["read","grep"]);
 const READ=new Set(["read","view_file","find_text","grep","find","ls","web_search","web_fetch","kit_search","kit_card","package_info","code_explain","code_query","code_path","prior_art"]);
@@ -185,7 +185,10 @@ export function installPlanning(pi,{env=process.env,cwd=process.cwd(),bash,write
    const fresh=checkpointPayload(result,checkpoint,result.messages?.slice(checkpointOffset)??[])??result;
    const adapter=env.AGENTBOX_STRUCTURED_REPAIR!=="0"?structuredRepair(fresh,checkpoint,ctx?.model):undefined;
    repairAdapter=adapter?.file;
-   return adapter?.payload??fresh;
+   const wire=adapter?.payload??fresh;
+   const inferred=env.AGENTBOX_WORKER_PREFILL==="0"?wire:workerInference(wire,checkpoint,ctx?.model);
+   if(inferred!==wire)traceDecision("planning","worker_prefill",{model:ctx.model.id,task:checkpoint.task?.id,attempt:checkpoint.recovery?.attempt,max_tokens:inferred.max_tokens});
+   return inferred;
   }
   return result;
  });
