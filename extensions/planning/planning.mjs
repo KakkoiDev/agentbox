@@ -58,6 +58,11 @@ export function installPlanning(pi,{env=process.env,cwd=process.cwd(),bash,write
  };
  const newRead=()=>(state?.executionProgress?.targetedReads??0)<8&&(state?.executionProgress?.targetedChars??0)<32000;
  const boundedRead=()=>!!read&&(state?.executionProgress?.completedCalls??0)<24&&(newRead()||state?.executionProgress?.readReceipts?.length>0);
+ const prerequisiteRed=event=>{
+  const task=state?.tasks?.find(t=>t.id===state.active),path=event.input?.path??event.input?.file??event.input?.filePath;
+  return typeof path==="string"&&["edit","write","task_edit"].includes(event.toolName)&&task?.tdd&&task.red?.current!==true&&!task.redAttempted&&!task.test_files?.includes(relative(cwd,resolve(cwd,path)).replaceAll("\\","/"));
+ };
+ const checkDue=()=>canImplement()&&!revisionRequired&&!awaitingEdit()&&state.executionProgress?.checkDue===true;
  const sourceTarget=()=>canImplement()?(state?.executionProgress?.checkRepair?state.executionProgress.repair?.path:null)??(checkpoint?.recovery?.repairMode==="native"?checkpoint.recovery.repairPath:null):null;
  const loadout=()=>{
   if(closed||!pi.getActiveTools||!pi.setActiveTools)return;
@@ -66,6 +71,7 @@ export function installPlanning(pi,{env=process.env,cwd=process.cwd(),bash,write
    let desired=state.needsReview?implementationTools.filter(name=>name==="plan"||state.online&&!state.reviewResearch?.ready&&!state.reviewResearch?.exhausted&&["web_search","web_fetch"].includes(name)):
     state.needsRoadmap||state.needsBrief?["plan"]:
     revisionRequired?[...(boundedRead()?["read"]:[]),"task_patch",...((state.executionProgress?.revisionAttempts??0)<3?["task_replan"]:[]),...((state.executionProgress?.contextReads??0)<2?["task_context"]:[])]:
+    checkDue()?["task_check"]:
     sourceTarget()?implementationTools.filter(name=>["edit","write","task_edit"].includes(name)&&!(name==="task_edit"&&checkpoint?.recovery?.repairMode==="native")):
     implementing?[...implementationTools.filter(name=>name!=="plan"&&name!=="task_check"&&name!=="task_context"&&name!=="task_replan"&&name!=="task_patch"&&(!state.forceEdit||SOURCE_READ.has(name)&&boundedRead()||!READ.has(name)&&!["bash","agent_task"].includes(name))),...(!awaitingEdit()?["task_check"]:[]),...(state.forceEdit&&(state.executionProgress?.contextReads??0)<2?["task_context"]:[])]:implementationTools.filter(name=>!["task_check","task_context","task_replan","task_patch"].includes(name));
    desired=desired.filter(name=>(name!=="task_edit"||!!checkpoint&&checkpoint.recovery?.repairMode!=="native")&&(name!=="grep"||canImplement()&&state.forceEdit&&boundedRead()&&!sourceTarget()));
@@ -147,7 +153,7 @@ export function installPlanning(pi,{env=process.env,cwd=process.cwd(),bash,write
    const marker=text.lastIndexOf("\nNEXT: ");
    if(marker<0)return text;
    const task=state.tasks?.find(t=>t.id===state.active);
-   const next=repairInstruction()&&canImplement()?repairInstruction():awaitingEdit()&&canImplement()?"An unchanged check result requires an edit. Fix the first reported source/test diagnostic or implement the recorded red. Use scoped edit/write now. Checks return after an actual artifact change; do not poll or rewrite specifications.":canImplement()&&!revisionRequired&&task?.tdd&&(!task.red||task.red.current===false)?"Run task_check action red for the CURRENT tests before implementing their expected behavior. Write a real behavior test first only if one is missing. If collection/import fails, repair only the required source/stub, then rerun red. Keep the original task.":state.nextAction;
+   const next=checkDue()?"Run task_check now for the changed source, before any read, search or further edit. Follow the current declared check action.":repairInstruction()&&canImplement()?repairInstruction():awaitingEdit()&&canImplement()?"An unchanged check result requires an edit. Fix the first reported source/test diagnostic or implement the recorded red. Use scoped edit/write now. Checks return after an actual artifact change; do not poll or rewrite specifications.":canImplement()&&!revisionRequired&&task?.tdd&&(!task.red||task.red.current===false)?"Run task_check action red for the CURRENT tests before implementing their expected behavior. Write a real behavior test first only if one is missing. If collection/import fails, repair only the required source/stub, then rerun red. Keep the original task.":state.nextAction;
    const executing=canImplement()&&!revisionRequired;
    const contract="\n\n## Project planning\nImplementation is active. The roadmap and task are already prepared. Keep their requirements; do not propose, reconcile, redesign or reread planning files. Work on one concrete behavior or reported error at a time.\nUse supplied source, bounded task_context, or native read for an explicit source/validation dependency. Native read can inspect workspace files outside write scope during recovery; Bash remains paused. Do not write probe scripts to inspect files. Prefer the smallest exact edit; do not rewrite unrelated code or invent file paths. The harness runs a prerequisite red check before a first source edit if the current tests have not been checked. After a forced edit, run the declared task_check before more exploration.\nTDD state: red.current=true means the CURRENT test bytes have observed a failing assertion: implement, then verify. red.current=false (or no red) means the tests need red again. A syntax/import/collection error needs the smallest source/stub repair to let tests execute, not a new task or a full implementation first. Never introduce a bug or weaken tests to manufacture red. Keep tests unchanged between red and green.\nRead the actual check diagnostic and fix its first concrete cause. Use temporary-directory fixtures for test data; tests must not write persistent scratch files into the project. No unconditional passes or vacuous assertions. Do not delete unrelated user work. Completion requires the declared real checks and publication; the host owns roadmap advancement and Git publishing.\n";
    const view=executing?{phase:state.phase,needsReview:false,needsRoadmap:false,needsBrief:false,intent:state.intent,user_flow:state.brief?.user_flow,success:state.brief?.success,active:state.active,tasks:[task],roadmap:state.roadmap,executionProgress:state.executionProgress,forceEdit:state.forceEdit}:state;
@@ -309,6 +315,7 @@ export function installPlanning(pi,{env=process.env,cwd=process.cwd(),bash,write
  on("tool_call",async (event,ctx)=>{
   if(checkpoint?.recovery?.repairMode==="native"&&event.toolName==="task_edit")return deny(ctx,"Hash line edits are paused after a malformed or rejected call. Use ordinary scoped edit/write with complete valid arguments.");
   if(halted)return stop(ctx,"Repeated tool loop stopped normally; work remains incomplete. Send a new instruction with a changed approach to retry.");
+  if(checkDue()&&!prerequisiteRed(event)&&event.toolName!=="task_check"&&!(event.toolName==="plan"&&["red","verify"].includes(event.input?.action)))return deny(ctx,"A scoped artifact changed and a declared check is due. Run task_check now; inspection and further edits resume after its actual result.");
   if(sourceTarget()&&(!["edit","write","task_edit"].includes(event.toolName)||event.toolName==="task_edit"&&checkpoint?.recovery?.repairMode==="native"))return deny(ctx,repairInstruction());
   if(revisionRequired&&!(SOURCE_READ.has(event.toolName)&&boundedRead())&&!["task_patch","task_replan","task_context"].includes(event.toolName))return deny(ctx,"A verified specification blocker prevents this check. Use task_patch with include_files and test_files to repair the active task; task_context supplies current files and outside-scope drift. Repeating red/status cannot repair scope.");
   if(canImplement()&&awaitingEdit()&&(event.toolName==="task_check"||event.toolName==="plan"&&["red","verify"].includes(event.input?.action)))return deny(ctx,"These unchanged files already have a check result requiring an edit. Fix the reported source/test error or implement the recorded red with scoped edit/write; checks return after an artifact changes. Do not repeat red or verify without an edit.");
@@ -355,15 +362,12 @@ export function installPlanning(pi,{env=process.env,cwd=process.cwd(),bash,write
    return deny(ctx,"File is outside the active task scope. This "+event.toolName+" call changes files; it cannot inspect them. Workspace: "+cwd+". Use project-relative write/edit paths from scope: "+task.files.slice(0,12).join(", ")+". "+(repairInstruction()||("Allowed test target: "+(testTarget()??"none declared")+". "+"Do not create inspection probes. "+(readable?"Native read can inspect explicit permitted workspace source files while its bounded allowance remains.":"Inspection allowance is exhausted; implement from the supplied source, then run the declared check.")))+(revisionRequired?" task_patch is available for the verified scope blocker.":" task_patch is unavailable without a host-verified scope blocker. Do not modify installed dependencies or expand scope for an inspection probe."));
   }}
   if(sourceTarget()&&(!path||relative(cwd,resolve(cwd,String(path))).replaceAll("\\","/")!==sourceTarget()))return deny(ctx,repairInstruction());
-  if(path&&["edit","write","task_edit"].includes(event.toolName)&&task.tdd&&task.red?.current!==true&&!task.redAttempted){
-   const p=relative(cwd,resolve(cwd,String(path))).replaceAll("\\","/");
-   if(!task.test_files?.includes(p)){
+  if(prerequisiteRed(event)){
     // Capture the existing behavior before allowing the first implementation
     // edit. Collection failures return their diagnostics, then permit a stub
     // repair on the next attempt; they never become accepted red evidence.
     const result=await checkTask("red",undefined,ctx);
     if(result.isError&&!result.content.some(c=>/^No task artifact changed/.test(c.text??"")))return {block:true,reason:"Prerequisite red check ran before the source edit. Repair its first concrete failure, then retry.\n"+result.content.map(c=>c.text??"").join("\n")};
-   }
   }
  });
  on("tool_result",async (e,ctx)=>{

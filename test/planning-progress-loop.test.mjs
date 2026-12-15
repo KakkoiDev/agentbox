@@ -275,3 +275,20 @@ test('bounded literal source search locates dependency symbols and keeps its que
  const resumed=make();await resumed.run({action:'reconcile',request_id:resumed.status().review.request_id,decision:'continue',summary:'same task'});
  assert.equal((await resumed.run(args)).read.reusedAllowance,true);
 });
+
+test('checking changed artifacts consumes the pending check instead of rearming it from an old fingerprint',async()=>{
+ let checks=0;const {manager,work,stateFile}=await fixture({runCheck:async()=>{checks++;return {code:1,out:'1 failed\nAssertionError: expected answer 42',err:''};}});
+ const baseline=JSON.parse(readFileSync(stateFile)).tasks[0].baseline;
+ await manager.run({action:'red'});
+ for(let i=0;i<8;i++)await manager.run({action:'progress',discovery:true});
+ writeFileSync(join(work,'answer.py'),'def answer():\n    return 1\n');
+ // No progress/status admission between the edit and its actual check.
+ await manager.run({action:'red'});
+ assert.equal(manager.status().executionProgress.checkDue,false);
+ assert.equal(manager.status().tasks[0].red.awaitingEdit,true);
+ writeFileSync(join(work,'answer.py'),'def answer():\n    return 2\n');
+ await assert.rejects(manager.run({action:'verify'}),/Verification failed/);
+ assert.equal(manager.status().executionProgress.checkDue,false);
+ assert.equal(manager.status().executionProgress.checkRepair,true);
+ assert.equal(checks,3);assert.deepEqual(JSON.parse(readFileSync(stateFile)).tasks[0].baseline,baseline);
+});

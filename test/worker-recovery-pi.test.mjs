@@ -48,6 +48,8 @@ for(const scenario of liveModel?['valid']:['valid','invalid','native_escape','no
   server=createServer(async(req,res)=>{
    let body='';for await(const c of req)body+=c;const p=JSON.parse(body);payloads.push(p);
    const step=count++;let delta,finish;
+   const current=manager.status();
+   if(!current.needsReview&&current.active&&current.executionProgress?.checkDue&&!current.executionProgress?.blocker)assert.deepEqual(p.tools.map(t=>t.function.name),['task_check'],'post-edit provider must execute its pending declared check before inspecting again');
    if(scenario==='stale_red_cut'){
     const instructions=p.messages.filter(m=>['system','developer'].includes(m.role)).map(m=>m.content).join('\n');
     assert.match(instructions,/## Project planning/,'host contract survives SDK preamble replacement');
@@ -76,8 +78,9 @@ for(const scenario of liveModel?['valid']:['valid','invalid','native_escape','no
     else if(actionStep===2){delta={role:'assistant',tool_calls:[{index:0,id:'verify-current',type:'function',function:{name:'task_check',arguments:JSON.stringify({action:'verify'})}}]};finish='tool_calls';}
     else{delta={role:'assistant',content:'Verified current implementation.'};finish='stop';}
    }
-   else if(scenario==='routine'&&step>=3){
-    if(step<21){const reads=[{path:'answer.py'},{path:'test_answer.py'},{path:'answer.py',offset:2}];delta={role:'assistant',tool_calls:[{index:0,id:'read'+step,type:'function',function:{name:'read',arguments:JSON.stringify(reads[step%3])}}]};finish='tool_calls';}
+   else if(scenario==='routine'&&step>=2){
+    if(step<20){const reads=[{path:'answer.py'},{path:'test_answer.py'},{path:'answer.py',offset:2}];delta={role:'assistant',tool_calls:[{index:0,id:'read'+step,type:'function',function:{name:'read',arguments:JSON.stringify(reads[step%3])}}]};finish='tool_calls';}
+    else if(step===20){delta={role:'assistant',tool_calls:[{index:0,id:'routine-edit',type:'function',function:{name:'edit',arguments:JSON.stringify({path:'answer.py',oldText:'return 0',newText:'return 42'})}}]};finish='tool_calls';}
     else if(step===21){delta={role:'assistant',tool_calls:[{index:0,id:'verify',type:'function',function:{name:'task_check',arguments:JSON.stringify({action:'verify'})}}]};finish='tool_calls';}
     else{delta={role:'assistant',content:'Verified.'};finish='stop';}
    }

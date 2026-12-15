@@ -277,3 +277,16 @@ test('continuation restores a missing planning section and refreshes split base 
  assert.match(text,/<tools>\nAvailable now: edit, write/);assert.doesNotMatch(text,/- bash:|- Use bash/);
  assert.equal(text.split('## Project planning').length-1,1);
 });
+
+
+test('pending post-edit check is the only exposed and admitted next action',async()=>{
+ const hooks={},tools=[],state={active:'001',forceEdit:true,tasks:[{id:'001',files:['app.py'],tdd:true,red:{current:true,awaitingEdit:false}}],executionProgress:{task:'001',checkDue:true,contextReads:0,targetedReads:0,completedCalls:0},nextAction:'Run check'};
+ let active=['read','bash','edit','write','plan','grep'];
+ installPlanning({on:(n,f)=>hooks[n]=f,registerTool:t=>tools.push(t),getActiveTools:()=>active,setActiveTools:n=>active=n},{env:{AGENTBOX_PLAN_SOCKET:'fake'},ask:async req=>{if(req.action==='verify')state.executionProgress.checkDue=false;return {ok:true,result:state}}});
+ await hooks.before_agent_start({systemPrompt:'base'});
+ assert.deepEqual(await visible(hooks,active),['task_check']);
+ for(const name of ['read','grep','edit','task_context'])assert.equal((await hooks.tool_call({toolName:name,input:{path:'app.py'}})).block,true,name);
+ assert.equal(await hooks.tool_call({toolName:'task_check',input:{action:'verify'}}),undefined);
+ await tools.find(t=>t.name==='task_check').execute('check',{action:'verify'});
+ assert.ok((await visible(hooks,active)).includes('edit'),'implementation resumes after the real check');
+});
