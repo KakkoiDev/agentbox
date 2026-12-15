@@ -13,14 +13,15 @@ import {runProcess} from '../lib/workflow-git.mjs';
 
 const liveModel=process.env.AGENTBOX_LIVE_REPAIR_MODEL;
 const liveRoot=liveModel?mkdtempSync(join(tmpdir(),'ab-live-repair-')):null;
-for(const scenario of liveModel?['valid']:['valid','invalid','native_escape','noop_fallback','routine','stale_red','stale_red_cut','stale_red_protocol','stale_red_protocol_after_write','stale_red_protocol_loop','stale_red_server_error'])test('real Pi checkpoint recovery: '+scenario,{skip:spawnSync('which',['pi']).status!==0,timeout:liveModel?120000:25000},async()=>{
- const stale=scenario.startsWith('stale_red');
+for(const scenario of liveModel?['valid']:['valid','invalid','native_escape','noop_fallback','routine','stale_red','stale_red_cut','stale_red_protocol','stale_red_protocol_after_write','stale_red_protocol_loop','stale_red_server_error','stale_verify'])test('real Pi checkpoint recovery: '+scenario,{skip:spawnSync('which',['pi']).status!==0,timeout:liveModel?120000:25000},async()=>{
+ const stale=scenario.startsWith('stale_'),verifyRepair=scenario==='stale_verify';
  const root=tempDir('ab-worker-pi-'),work=join(root,'work'),agent=join(root,'pi'),stateFile=join(root,'host.json');mkdirSync(work);mkdirSync(agent);
  const extension=join(root,'extension.ts');writeFileSync(extension,(scenario==='stale_red_cut'||scenario.includes('protocol')||scenario==='stale_red_server_error')?`import planning from ${JSON.stringify(new URL('../extensions/planning/index.ts',import.meta.url).pathname)};import {installKeepGoing,options} from ${JSON.stringify(new URL('../extensions/pi-core/keep-going/keep-going.mjs',import.meta.url).pathname)};export default function(pi){planning(pi);installKeepGoing(pi,options({PI_KEEP_GOING_TURN_SECONDS:${JSON.stringify(scenario==='stale_red_cut'?'0.001':'0')}}));}`:`export {default} from ${JSON.stringify(new URL('../extensions/planning/index.ts',import.meta.url).pathname)};`);
- const source='def answer():\n    return 0\n',tests='import unittest\nfrom answer import answer\nclass Behavior(unittest.TestCase):\n def test_answer(self): self.assertEqual(answer(),42)\n';
+ const source='def answer():\n    return 0\n',baseTests='import unittest\nfrom answer import answer\nclass Behavior(unittest.TestCase):\n def test_answer(self): self.assertEqual(answer(),42)\n';
+ const tests=verifyRepair?baseTests.replace('self.assertEqual(answer(),42)','self.assertEqual(answer(),42, "long verification diagnostic "*400)'):baseTests;
  writeFileSync(join(work,'answer.py'),source);writeFileSync(join(work,'test_answer.py'),tests);writeFileSync(join(work,'user.txt'),'UNRELATED USER WORK');
  let checkCount=0;const events=[];
- const manager=createWorkflow({work,stateFile,requireRoadmap:true,onEvent:(kind,data)=>events.push({kind,data}),runCheck:(argv,signal)=>{checkCount++;return runProcess(argv[0],argv.slice(1),work,{signal,env:{...process.env,PYTHONDONTWRITEBYTECODE:'1'}});}});
+ const makeManager=()=>createWorkflow({work,stateFile,requireRoadmap:true,onEvent:(kind,data)=>events.push({kind,data}),runCheck:(argv,signal)=>{checkCount++;return runProcess(argv[0],argv.slice(1),work,{signal,env:{...process.env,PYTHONDONTWRITEBYTECODE:'1'}});}});let manager=makeManager();
  await manager.run({action:'roadmap',intent:'Return 42',items:['Return 42']});
  await manager.run({action:'prepare',intent:'Return 42',tasks:[{title:'Return 42',kind:'code',files:['answer.py','test_answer.py'],test_files:['test_answer.py'],done_when:'answer equals 42',checks:[{argv:['python3','-m','unittest','test_answer']}]}]});
  writeFileSync(join(work,'test_answer.py'),tests+'\n');
@@ -29,9 +30,17 @@ for(const scenario of liveModel?['valid']:['valid','invalid','native_escape','no
   await manager.run({action:'red'});
   writeFileSync(join(work,'answer.py'),'def answer():\n    return 1\n');
   await assert.rejects(manager.run({action:'verify'}),/Verification failed/);
-  writeFileSync(join(work,'answer.py'),'def answer():\n    return answer()\n');
-  writeFileSync(join(work,'test_answer.py'),tests+'\n\n');await manager.run({action:'red'});
+  if(!verifyRepair){writeFileSync(join(work,'answer.py'),'def answer():\n    return answer()\n');
+  writeFileSync(join(work,'test_answer.py'),tests+'\n\n');await manager.run({action:'red'});}
   for(let i=0;i<8;i++)await manager.run({action:'progress',discovery:true});await manager.run({action:'task_context'});await manager.run({action:'task_context'});
+ }
+ if(verifyRepair){
+  const saved=JSON.parse(readFileSync(stateFile));
+  assert.match(saved.executionProgress.repairFailure.err,/test_answer\.py/);
+  // Replay the tail-only receipt persisted by the production version.
+  const result=saved.tasks[0].results[0];
+  saved.executionProgress.repairFailure={code:result.code,tests:result.tests,out:result.out.slice(-5000),err:result.err.slice(-2000)};
+  writeFileSync(stateFile,JSON.stringify(saved));manager=makeManager();
  }
  const baseline=JSON.parse(readFileSync(stateFile)).tasks[0].baseline,payloads=[];let count=0,server,broker;
  try{
@@ -48,8 +57,8 @@ for(const scenario of liveModel?['valid']:['valid','invalid','native_escape','no
      res.write(chunk('DISCARDED_STALE_THOUGHT'));await new Promise(r=>setTimeout(r,30));res.write(chunk(' MORE_STALE_THOUGHT'));await new Promise(r=>setTimeout(r,30));res.end('data: [DONE]\n\n');return;
     }
     const actionStep=step-(scenario==='stale_red_cut'||scenario==='stale_red_protocol'?1:scenario==='stale_red_protocol_after_write'&&step>2?1:0);
-    if(actionStep===1){const metadata=JSON.parse(p.messages.find(m=>typeof m.content==='string'&&m.content.includes('HOST CHECKPOINT')).content.split('\n')[1]);assert.match(JSON.stringify(metadata.diagnostic),/RecursionError/);assert.doesNotMatch(JSON.stringify(metadata.diagnostic),/AssertionError: 1 != 42/);}
-    if(actionStep===1){delta={role:'assistant',tool_calls:[{index:0,id:'repair-current-red',type:'function',function:{name:'edit',arguments:JSON.stringify({path:'answer.py',oldText:'return answer()',newText:'return 42'})}}]};finish='tool_calls';}
+    if(actionStep===1){const metadata=JSON.parse(p.messages.find(m=>typeof m.content==='string'&&m.content.includes('HOST CHECKPOINT')).content.split('\n')[1]);if(verifyRepair){assert.ok(JSON.stringify(metadata.diagnostic).length<7200);assert.match(JSON.stringify(metadata.diagnostic),/test_answer\.py/);assert.match(JSON.stringify(metadata.diagnostic),/AssertionError: 1 != 42/);}else{assert.match(JSON.stringify(metadata.diagnostic),/RecursionError/);assert.doesNotMatch(JSON.stringify(metadata.diagnostic),/AssertionError: 1 != 42/);}}
+    if(actionStep===1){delta={role:'assistant',tool_calls:[{index:0,id:'repair-current-red',type:'function',function:{name:'edit',arguments:JSON.stringify({path:'answer.py',oldText:verifyRepair?'return 1':'return answer()',newText:'return 42'})}}]};finish='tool_calls';}
     else if(actionStep===2){delta={role:'assistant',tool_calls:[{index:0,id:'verify-current',type:'function',function:{name:'task_check',arguments:JSON.stringify({action:'verify'})}}]};finish='tool_calls';}
     else{delta={role:'assistant',content:'Verified current implementation.'};finish='stop';}
    }
@@ -86,12 +95,12 @@ for(const scenario of liveModel?['valid']:['valid','invalid','native_escape','no
   assert.equal(result.code,['stale_red_protocol_loop','stale_red_server_error'].includes(scenario)?1:0,result.out+result.err);
   if(scenario==='stale_red_server_error'){assert.equal(count,2);assert.equal(manager.status().active,'001');assert.equal(events.filter(e=>e.kind==='worker_checkpoint'&&e.data.failure.kind==='tool_protocol').length,0);return;}
   if(scenario==='stale_red_protocol_loop'){assert.equal(manager.status().active,'001');assert.equal(count,5,'initial protocol error and three bounded recoveries');assert.equal(readFileSync(join(work,'answer.py'),'utf8'),'def answer():\n    return answer()\n');assert.equal(checkCount,3);const ledger=Object.values(JSON.parse(readFileSync(stateFile)).workerRecoveries).find(r=>r.nativeRepair);assert.equal(ledger.attempts,3);return;}
-  if(!['valid','routine','noop_fallback','stale_red','stale_red_cut','stale_red_protocol','stale_red_protocol_after_write'].includes(scenario)){
+  if(!['valid','routine','noop_fallback','stale_red','stale_red_cut','stale_red_protocol','stale_red_protocol_after_write','stale_verify'].includes(scenario)){
    assert.equal(manager.status().active,'001');assert.equal(readFileSync(join(work,'answer.py'),'utf8'),source);assert.equal(readFileSync(join(work,'test_answer.py'),'utf8'),tests+'\n');assert.equal(checkCount,1);assert.ok(count<=7,'bounded failed workers and one native fallback stop');assert.doesNotMatch(result.out+result.err,/Extension error|Operation aborted|operation was aborted/);assert.equal(Object.values(JSON.parse(readFileSync(stateFile)).workerRecoveries)[0].attempts,3);return;
   }
   assert.equal(manager.status().active,null,JSON.stringify({output:result.out+result.err,events,payloads:payloads.map(p=>({format:p.response_format,tools:p.tools?.map(t=>t.function.name),last:p.messages?.at(-1)})),state:manager.status()}));
-  assert.equal(readFileSync(join(work,'answer.py'),'utf8'),'def answer():\n    return 42\n');assert.equal(readFileSync(join(work,'test_answer.py'),'utf8'),tests+(stale?'\n\n':'\n'));assert.equal(readFileSync(join(work,'user.txt'),'utf8'),'UNRELATED USER WORK');
-  assert.equal(checkCount,stale?4:2,'actual checks, no speculative extra checks');
+  assert.equal(readFileSync(join(work,'answer.py'),'utf8'),'def answer():\n    return 42\n');assert.equal(readFileSync(join(work,'test_answer.py'),'utf8'),tests+(stale&&!verifyRepair?'\n\n':'\n'));assert.equal(readFileSync(join(work,'user.txt'),'utf8'),'UNRELATED USER WORK');
+  assert.equal(checkCount,verifyRepair?3:stale?4:2,'actual checks, no speculative extra checks');
   assert.deepEqual(JSON.parse(readFileSync(stateFile)).tasks[0].baseline,baseline);
   if(stale){assert.equal(count,scenario==='stale_red_cut'||scenario.includes('protocol')?5:4);assert.equal(payloads[1].response_format,undefined);assert.doesNotMatch(result.out+result.err,/Extension.*error|persisted assistant entry/);if(scenario.includes('protocol')){assert.ok(events.some(e=>e.kind==='worker_checkpoint'&&e.data.failure.kind==='tool_protocol'));const next=payloads[scenario.endsWith('_after_write')?3:2];assert.ok(!next.tools.some(t=>t.function.name==='task_edit'));assert.equal(events.filter(e=>e.kind==='task_line_edit').length,0);assert.equal(JSON.parse(readFileSync(stateFile)).requests.at(-1),'continue');}
    if(scenario==='stale_red_cut'){assert.doesNotMatch(JSON.stringify(payloads[2]),/DISCARDED_STALE_THOUGHT|MORE_STALE_THOUGHT|thinking-so-far/);assert.equal(JSON.parse(readFileSync(stateFile)).requests.at(-1),'continue');assert.ok(events.some(e=>e.kind==='worker_checkpoint'&&e.data.failure.kind==='output_limit'));}return;}
