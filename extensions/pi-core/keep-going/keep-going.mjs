@@ -369,6 +369,11 @@ export function installKeepGoing(pi, base = options(), { now = () => Date.now() 
     try { pi.setThinkingLevel?.(savedLevel); } catch {}
     savedLevel = null;
   };
+  const workerContinuation = () => {
+    const claim = {};
+    pi.events?.emit?.("agentbox:worker-continuation", claim);
+    return claim.resume;
+  };
   const activeTools = () => { try { const a = pi.getActiveTools?.(); return Array.isArray(a) && a.length ? new Set(a) : null; } catch { return null; } };
   pi.on("agent_start", () => { lastStop = null; });
   pi.on("before_agent_start", (event, ctx) => {
@@ -412,10 +417,16 @@ export function installKeepGoing(pi, base = options(), { now = () => Date.now() 
     traceDecision("keep-going", "turn_cut", { elapsed_ms: now() - turnStart, nudges });
     try { ctx?.abort?.(); } catch {}
   });
-  pi.on("agent_settled", event => {
+  pi.on("agent_settled", (event, ctx) => {
     if (!cut) return;
     cut = false; turnStart = null;
     if (budgetStopped() || !event?.aborted) { runaway = false; return; }
+    const resumeWorker = workerContinuation();
+    if (resumeWorker) {
+      runaway = false; streamed = ""; lastThinking = "";
+      traceDecision("keep-going", "worker_deadline_handoff", {});
+      return resumeWorker(ctx);
+    }
     if (runaway) {
       runaway = false; retries++; lastStop = null; resending = true;
       const content = textCallNudge(activeTools() && [...activeTools()]);
@@ -479,7 +490,7 @@ export function installKeepGoing(pi, base = options(), { now = () => Date.now() 
     return { messages: msgs.filter(m => !hidden(m)) };
   });
   pi.on("agent_before_settle", event => {
-    if (budgetStopped() || event?.continue) return undefined;
+    if (budgetStopped() || event?.continue || workerContinuation()) return undefined;
     if (event?.outcome === "error" && lastStop === "error" && BROKEN_CALL.test(lastError)) {
       if (broken >= BROKEN_RETRIES) return undefined;
       broken++; lastStop = null;

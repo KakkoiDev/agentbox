@@ -8,7 +8,7 @@ export function installPlanning(pi,{env=process.env,cwd=process.cwd(),bash,write
  let state,continuations=0,lastCall="",repeats=0,denials=0,halted=false,pendingUserInput=false,recordedInput,implementationTools,closed=false,lastLoadout,implementing=false,planningCalls=0,lastFailure="",visibleTools,revisionRequired=false;
  const reviewResearchCalls=new Set();
  const workers=env.AGENTBOX_CHECKPOINT_WORKERS!=="0";
- let checkpoint,checkpointOffset,lastInput,lastTool,outputCut=false,repairAdapter,repairRejected;
+ let checkpoint,checkpointOffset,lastInput,lastTool,outputCut=false,repairAdapter,repairRejected,removeWorkerOwner;
  let pendingCheck;
  const repairInstruction=()=>{
   const repair=state?.executionProgress?.repair;
@@ -18,7 +18,7 @@ export function installPlanning(pi,{env=process.env,cwd=process.cwd(),bash,write
  const awaitingEdit=()=>state?.executionProgress?.checkRepair===true||state?.tasks?.find(t=>t.id===state.active)?.red?.awaitingEdit===true;
  const lifetime=new AbortController();
  const stale=e=>String(e?.message??e).startsWith("This extension ctx is stale after session replacement or reload.");
- const close=()=>{closed=true;lifetime.abort();};
+ const close=()=>{closed=true;lifetime.abort();removeWorkerOwner?.();};
  const cancelled=()=>Object.assign(new Error("Planning request cancelled because its session was replaced or reloaded"),{planningClosed:true});
  // An awaited RPC may finish after reload, or after dispose (which need not emit shutdown).
  const on=(name,handler)=>pi.on(name,async(...args)=>{
@@ -168,6 +168,19 @@ export function installPlanning(pi,{env=process.env,cwd=process.cwd(),bash,write
   return result;
  });
  const canImplement=()=>state?.active&&!state.needsReview&&!state.needsRoadmap&&!state.needsBrief&&!state.clarification?.waiting;
+ // Keep-going may interrupt a thinking-only request, but this controller owns
+ // its durable continuation. Never turn discarded thinking into a new user request.
+ if(workers)removeWorkerOwner=pi.events?.on?.("agentbox:worker-continuation",claim=>{
+  if(closed||!canImplement())return;
+  claim.resume=async ctx=>{
+   if(halted)return;
+   const refreshed=await recover(ctx,"output_limit","Worker thinking deadline elapsed without an action. Resume from current source and the latest actual check; discard the interrupted thinking.");
+   if(closed)return;
+   if(refreshed){
+    pi.sendMessage({customType:"worker-checkpoint",content:"Thinking deadline reached. Continue the same active task from the fresh host checkpoint and current check failure. Take one scoped implementation action.",display:true},{triggerTurn:true});
+   }else stop(ctx,lastFailure||"Worker deadline recovery unavailable; work remains incomplete.");
+  };
+ });
  const implementationNote=()=>"Implementation mode: stop polling plan status. Use task_context for current scoped files when discovery is exhausted; otherwise use targeted read/bash, then scoped edit/write. Run task_check (action red or verify) for the real checks. Active task: "+JSON.stringify(state.tasks?.find(t=>t.id===state.active))+". Workspace: "+cwd+(lastFailure?". Last check blocker: "+lastFailure:"");
  const enterImplementation=()=>{implementing=true;planningCalls=0;loadout();};
  const checkTask=(action,signal,ctx)=>{
