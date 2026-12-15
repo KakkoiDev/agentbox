@@ -13,10 +13,10 @@ import {runProcess} from '../lib/workflow-git.mjs';
 
 const liveModel=process.env.AGENTBOX_LIVE_REPAIR_MODEL;
 const liveRoot=liveModel?mkdtempSync(join(tmpdir(),'ab-live-repair-')):null;
-for(const scenario of liveModel?['valid']:['valid','invalid','native_escape','noop_fallback','routine','stale_red','stale_red_cut'])test('real Pi checkpoint recovery: '+scenario,{skip:spawnSync('which',['pi']).status!==0,timeout:liveModel?120000:25000},async()=>{
+for(const scenario of liveModel?['valid']:['valid','invalid','native_escape','noop_fallback','routine','stale_red','stale_red_cut','stale_red_protocol','stale_red_protocol_after_write','stale_red_protocol_loop','stale_red_server_error'])test('real Pi checkpoint recovery: '+scenario,{skip:spawnSync('which',['pi']).status!==0,timeout:liveModel?120000:25000},async()=>{
  const stale=scenario.startsWith('stale_red');
  const root=tempDir('ab-worker-pi-'),work=join(root,'work'),agent=join(root,'pi'),stateFile=join(root,'host.json');mkdirSync(work);mkdirSync(agent);
- const extension=join(root,'extension.ts');writeFileSync(extension,scenario==='stale_red_cut'?`import planning from ${JSON.stringify(new URL('../extensions/planning/index.ts',import.meta.url).pathname)};import {installKeepGoing,options} from ${JSON.stringify(new URL('../extensions/pi-core/keep-going/keep-going.mjs',import.meta.url).pathname)};export default function(pi){planning(pi);installKeepGoing(pi,options({PI_KEEP_GOING_TURN_SECONDS:'0.001'}));}`:`export {default} from ${JSON.stringify(new URL('../extensions/planning/index.ts',import.meta.url).pathname)};`);
+ const extension=join(root,'extension.ts');writeFileSync(extension,(scenario==='stale_red_cut'||scenario.includes('protocol')||scenario==='stale_red_server_error')?`import planning from ${JSON.stringify(new URL('../extensions/planning/index.ts',import.meta.url).pathname)};import {installKeepGoing,options} from ${JSON.stringify(new URL('../extensions/pi-core/keep-going/keep-going.mjs',import.meta.url).pathname)};export default function(pi){planning(pi);installKeepGoing(pi,options({PI_KEEP_GOING_TURN_SECONDS:${JSON.stringify(scenario==='stale_red_cut'?'0.001':'0')}}));}`:`export {default} from ${JSON.stringify(new URL('../extensions/planning/index.ts',import.meta.url).pathname)};`);
  const source='def answer():\n    return 0\n',tests='import unittest\nfrom answer import answer\nclass Behavior(unittest.TestCase):\n def test_answer(self): self.assertEqual(answer(),42)\n';
  writeFileSync(join(work,'answer.py'),source);writeFileSync(join(work,'test_answer.py'),tests);writeFileSync(join(work,'user.txt'),'UNRELATED USER WORK');
  let checkCount=0;const events=[];
@@ -39,11 +39,15 @@ for(const scenario of liveModel?['valid']:['valid','invalid','native_escape','no
    let body='';for await(const c of req)body+=c;const p=JSON.parse(body);payloads.push(p);
    const step=count++;let delta,finish;
    if(stale&&step>=1){
+    if(scenario==='stale_red_server_error'){res.writeHead(500,{'content-type':'application/json'});res.end(JSON.stringify({error:{message:'Compute error.',type:'server_error'}}));return;}
+    const malformed=scenario.includes('protocol')&&(scenario.endsWith('_loop')||step===(scenario.endsWith('_after_write')?2:1));
+    if(malformed){res.writeHead(500,{'content-type':'application/json'});res.end(JSON.stringify({error:{message:'llama-server returned invalid tool call arguments for "task_edit": unexpected end of JSON input',type:'server_error'}}));return;}
+
     if(scenario==='stale_red_cut'&&step===1){
      res.writeHead(200,{'content-type':'text/event-stream'});const chunk=t=>'data: '+JSON.stringify({id:'thinking',object:'chat.completion.chunk',created:1,model:'flint-fixture',choices:[{index:0,delta:{role:'assistant',reasoning_content:t},finish_reason:null}]})+'\n\n';
      res.write(chunk('DISCARDED_STALE_THOUGHT'));await new Promise(r=>setTimeout(r,30));res.write(chunk(' MORE_STALE_THOUGHT'));await new Promise(r=>setTimeout(r,30));res.end('data: [DONE]\n\n');return;
     }
-    const actionStep=step-(scenario==='stale_red_cut'?1:0);
+    const actionStep=step-(scenario==='stale_red_cut'||scenario==='stale_red_protocol'?1:scenario==='stale_red_protocol_after_write'&&step>2?1:0);
     if(actionStep===1){const metadata=JSON.parse(p.messages.find(m=>typeof m.content==='string'&&m.content.includes('HOST CHECKPOINT')).content.split('\n')[1]);assert.match(JSON.stringify(metadata.diagnostic),/RecursionError/);assert.doesNotMatch(JSON.stringify(metadata.diagnostic),/AssertionError: 1 != 42/);}
     if(actionStep===1){delta={role:'assistant',tool_calls:[{index:0,id:'repair-current-red',type:'function',function:{name:'edit',arguments:JSON.stringify({path:'answer.py',oldText:'return answer()',newText:'return 42'})}}]};finish='tool_calls';}
     else if(actionStep===2){delta={role:'assistant',tool_calls:[{index:0,id:'verify-current',type:'function',function:{name:'task_check',arguments:JSON.stringify({action:'verify'})}}]};finish='tool_calls';}
@@ -75,18 +79,22 @@ for(const scenario of liveModel?['valid']:['valid','invalid','native_escape','no
    const chunk=(d,f)=>JSON.stringify({id:'chat'+step,object:'chat.completion.chunk',created:1,model:'flint-fixture',choices:[{index:0,delta:d,finish_reason:f}]});
    res.writeHead(200,{'content-type':'text/event-stream'});res.end('data: '+chunk(delta,null)+'\n\ndata: '+chunk({},finish)+'\n\ndata: [DONE]\n\n');
   });await new Promise(r=>server.listen(0,'127.0.0.1',r));
+  if(scenario.includes('protocol')||scenario==='stale_red_server_error')writeFileSync(join(agent,'settings.json'),JSON.stringify({retry:{enabled:false}}));
   writeFileSync(join(agent,'models.json'),JSON.stringify({providers:{fixture:{baseUrl:`http://127.0.0.1:${server.address().port}/v1`,api:'openai-completions',apiKey:'fixture',models:[{id:'flint-fixture',name:'Fixture',reasoning:false,input:['text'],contextWindow:32768,maxTokens:liveModel?4096:2048,cost:{input:0,output:0,cacheRead:0,cacheWrite:0}}]}}}));
   broker=await serveDelegation(manager,join(root,'plan.sock'));
   const result=await runProcess('pi',['--model','fixture/flint-fixture','-e',extension,'-p','continue'],work,{timeout:liveModel?100000:18000,env:{...process.env,AGENTBOX_CHECKPOINT_WORKERS:'1',AGENTBOX_STRUCTURED_REPAIR:'1',PI_CODING_AGENT_DIR:agent,AGENTBOX_PLAN_SOCKET:broker.socket}});
-  assert.equal(result.code,0,result.out+result.err);
-  if(!['valid','routine','noop_fallback','stale_red','stale_red_cut'].includes(scenario)){
+  assert.equal(result.code,['stale_red_protocol_loop','stale_red_server_error'].includes(scenario)?1:0,result.out+result.err);
+  if(scenario==='stale_red_server_error'){assert.equal(count,2);assert.equal(manager.status().active,'001');assert.equal(events.filter(e=>e.kind==='worker_checkpoint'&&e.data.failure.kind==='tool_protocol').length,0);return;}
+  if(scenario==='stale_red_protocol_loop'){assert.equal(manager.status().active,'001');assert.equal(count,5,'initial protocol error and three bounded recoveries');assert.equal(readFileSync(join(work,'answer.py'),'utf8'),'def answer():\n    return answer()\n');assert.equal(checkCount,3);const ledger=Object.values(JSON.parse(readFileSync(stateFile)).workerRecoveries).find(r=>r.nativeRepair);assert.equal(ledger.attempts,3);return;}
+  if(!['valid','routine','noop_fallback','stale_red','stale_red_cut','stale_red_protocol','stale_red_protocol_after_write'].includes(scenario)){
    assert.equal(manager.status().active,'001');assert.equal(readFileSync(join(work,'answer.py'),'utf8'),source);assert.equal(readFileSync(join(work,'test_answer.py'),'utf8'),tests+'\n');assert.equal(checkCount,1);assert.ok(count<=7,'bounded failed workers and one native fallback stop');assert.doesNotMatch(result.out+result.err,/Extension error|Operation aborted|operation was aborted/);assert.equal(Object.values(JSON.parse(readFileSync(stateFile)).workerRecoveries)[0].attempts,3);return;
   }
   assert.equal(manager.status().active,null,JSON.stringify({output:result.out+result.err,events,payloads:payloads.map(p=>({format:p.response_format,tools:p.tools?.map(t=>t.function.name),last:p.messages?.at(-1)})),state:manager.status()}));
   assert.equal(readFileSync(join(work,'answer.py'),'utf8'),'def answer():\n    return 42\n');assert.equal(readFileSync(join(work,'test_answer.py'),'utf8'),tests+(stale?'\n\n':'\n'));assert.equal(readFileSync(join(work,'user.txt'),'utf8'),'UNRELATED USER WORK');
   assert.equal(checkCount,stale?4:2,'actual checks, no speculative extra checks');
   assert.deepEqual(JSON.parse(readFileSync(stateFile)).tasks[0].baseline,baseline);
-  if(stale){assert.equal(count,scenario==='stale_red_cut'?5:4);assert.equal(payloads[1].response_format,undefined);assert.doesNotMatch(result.out+result.err,/Extension.*error|persisted assistant entry/);if(scenario==='stale_red_cut'){assert.doesNotMatch(JSON.stringify(payloads[2]),/DISCARDED_STALE_THOUGHT|MORE_STALE_THOUGHT|thinking-so-far/);assert.equal(JSON.parse(readFileSync(stateFile)).requests.at(-1),'continue');assert.ok(events.some(e=>e.kind==='worker_checkpoint'&&e.data.failure.kind==='output_limit'));}return;}
+  if(stale){assert.equal(count,scenario==='stale_red_cut'||scenario.includes('protocol')?5:4);assert.equal(payloads[1].response_format,undefined);assert.doesNotMatch(result.out+result.err,/Extension.*error|persisted assistant entry/);if(scenario.includes('protocol')){assert.ok(events.some(e=>e.kind==='worker_checkpoint'&&e.data.failure.kind==='tool_protocol'));const next=payloads[scenario.endsWith('_after_write')?3:2];assert.ok(!next.tools.some(t=>t.function.name==='task_edit'));assert.equal(events.filter(e=>e.kind==='task_line_edit').length,0);assert.equal(JSON.parse(readFileSync(stateFile)).requests.at(-1),'continue');}
+   if(scenario==='stale_red_cut'){assert.doesNotMatch(JSON.stringify(payloads[2]),/DISCARDED_STALE_THOUGHT|MORE_STALE_THOUGHT|thinking-so-far/);assert.equal(JSON.parse(readFileSync(stateFile)).requests.at(-1),'continue');assert.ok(events.some(e=>e.kind==='worker_checkpoint'&&e.data.failure.kind==='output_limit'));}return;}
   if(scenario==='routine'){assert.equal(count,23);assert.equal(events.filter(e=>e.kind==='worker_checkpoint').length,3);assert.equal(Object.values(JSON.parse(readFileSync(stateFile)).workerRecoveries)[0].attempts,0);return;}
   assert.equal(payloads[3].response_format.json_schema.name,'scoped_line_edit');assert.equal(payloads[3].tools,undefined);assert.doesNotMatch(JSON.stringify(payloads[3].messages),/STALE_PATCH_LITERAL_BACKSLASH_N/);assert.match(JSON.stringify(payloads[3].messages),/HOST CHECKPOINT/);
   if(scenario==='noop_fallback'){assert.equal(count,8);assert.equal(payloads[4].response_format,undefined);assert.deepEqual(payloads[4].tools.map(t=>t.function.name).sort(),['edit','write']);for(const tool of payloads[4].tools)assert.deepEqual(tool.function.parameters.properties.path.enum,['answer.py']);const ledger=Object.values(JSON.parse(readFileSync(stateFile)).workerRecoveries)[0];assert.equal(ledger.attempts,1);assert.match(ledger.repairFallback.reason,/no effect/);return;}

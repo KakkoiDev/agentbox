@@ -148,3 +148,14 @@ test('native fallback is durable, one per unchanged task, and cannot replenish f
  const payload={messages:[],tools:[{function:{name:'task_edit'}}]};
  assert.equal(structuredRepair(payload,fallback.checkpoint,{api:'openai-completions',id:'flint-fixture',baseUrl:'http://127.0.0.1/v1'}),undefined);
 });
+
+test('malformed-tool recovery preserves native mode and failed-attempt accounting across restart',async()=>{
+ const {manager,make,stateFile}=await fixture();
+ const before=JSON.parse(readFileSync(stateFile));
+ const args={action:'worker_checkpoint',kind:'tool_protocol',message:'invalid tool call arguments for task_edit: unexpected end of JSON input'};
+ const first=await manager.run(args);assert.equal(first.checkpoint.recovery.repairMode,'native');assert.equal(first.checkpoint.recovery.attempt,1);
+ const resumed=make();await resumed.run({action:'reconcile',request_id:resumed.status().review.request_id,decision:'continue',summary:'Same unfinished task'});
+ const routine=await resumed.run({action:'worker_checkpoint',kind:'resume',message:'Same artifacts'});assert.equal(routine.checkpoint.recovery.repairMode,'native');assert.equal(routine.checkpoint.recovery.attempt,1);
+ await resumed.run(args);await resumed.run(args);await assert.rejects(resumed.run(args),/exhausted after 3/);
+ assert.deepEqual(JSON.parse(readFileSync(stateFile)).tasks,before.tasks);
+});
