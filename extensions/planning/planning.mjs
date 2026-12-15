@@ -2,6 +2,7 @@ import {askDelegation} from "../../lib/delegation.mjs";
 import {resolve,relative} from "node:path";
 import {checkpointPayload,structuredRepair,structuredRepairMessage} from "../../lib/worker-recovery.mjs";
 import {traceDecision} from "../../lib/trace.mjs";
+const SOURCE_READ=new Set(["read","grep"]);
 const READ=new Set(["read","view_file","find_text","grep","find","ls","web_search","web_fetch","kit_search","kit_card","package_info","code_explain","code_query","code_path","prior_art"]);
 export function installPlanning(pi,{env=process.env,cwd=process.cwd(),bash,write,read,ask=(request,signal)=>askDelegation(env.AGENTBOX_PLAN_SOCKET,{...request,seconds:900},signal)}={}) {
  if(!env.AGENTBOX_PLAN_SOCKET)return;
@@ -61,13 +62,13 @@ export function installPlanning(pi,{env=process.env,cwd=process.cwd(),bash,write
  const loadout=()=>{
   if(closed||!pi.getActiveTools||!pi.setActiveTools)return;
   try{
-   implementationTools??=[...new Set([...pi.getActiveTools(),"plan","task_edit",...(write?["write_task_test"]:[])])];
+   implementationTools??=[...new Set([...pi.getActiveTools(),"plan","task_edit",...(read?["grep"]:[]),...(write?["write_task_test"]:[])])];
    let desired=state.needsReview?implementationTools.filter(name=>name==="plan"||state.online&&!state.reviewResearch?.ready&&!state.reviewResearch?.exhausted&&["web_search","web_fetch"].includes(name)):
     state.needsRoadmap||state.needsBrief?["plan"]:
     revisionRequired?[...(boundedRead()?["read"]:[]),"task_patch",...((state.executionProgress?.revisionAttempts??0)<3?["task_replan"]:[]),...((state.executionProgress?.contextReads??0)<2?["task_context"]:[])]:
     sourceTarget()?implementationTools.filter(name=>["edit","write","task_edit"].includes(name)&&!(name==="task_edit"&&checkpoint?.recovery?.repairMode==="native")):
-    implementing?[...implementationTools.filter(name=>name!=="plan"&&name!=="task_check"&&name!=="task_context"&&name!=="task_replan"&&name!=="task_patch"&&(!state.forceEdit||name==="read"&&boundedRead()||!READ.has(name)&&!["bash","agent_task"].includes(name))),...(!awaitingEdit()?["task_check"]:[]),...(state.forceEdit&&(state.executionProgress?.contextReads??0)<2?["task_context"]:[])]:implementationTools.filter(name=>!["task_check","task_context","task_replan","task_patch"].includes(name));
-   desired=desired.filter(name=>name!=="task_edit"||!!checkpoint&&checkpoint.recovery?.repairMode!=="native");
+    implementing?[...implementationTools.filter(name=>name!=="plan"&&name!=="task_check"&&name!=="task_context"&&name!=="task_replan"&&name!=="task_patch"&&(!state.forceEdit||SOURCE_READ.has(name)&&boundedRead()||!READ.has(name)&&!["bash","agent_task"].includes(name))),...(!awaitingEdit()?["task_check"]:[]),...(state.forceEdit&&(state.executionProgress?.contextReads??0)<2?["task_context"]:[])]:implementationTools.filter(name=>!["task_check","task_context","task_replan","task_patch"].includes(name));
+   desired=desired.filter(name=>(name!=="task_edit"||!!checkpoint&&checkpoint.recovery?.repairMode!=="native")&&(name!=="grep"||canImplement()&&state.forceEdit&&boundedRead()&&!sourceTarget()));
    const key=JSON.stringify(desired);
    if(key!==lastLoadout){
     // Keep callable tools registered so stale calls reach tool_call guards rather than bypassing them as unknown tools.
@@ -102,7 +103,7 @@ export function installPlanning(pi,{env=process.env,cwd=process.cwd(),bash,write
   if(!visibleTools||!Array.isArray(payload?.tools))return;
   const allowed=new Set(visibleTools);
   const narrow=declaration=>{
-   if(declaration.name==="read"&&!newRead()&&state?.executionProgress?.readReceipts?.length){
+   if(SOURCE_READ.has(declaration.name)&&!newRead()&&state?.executionProgress?.readReceipts?.length){
     const key=declaration.parameters?"parameters":declaration.input_schema?"input_schema":null;
     if(key)return {...declaration,description:(declaration.description??"")+" New-read allowance is exhausted. Reuse only a recorded path/offset/limit: "+JSON.stringify(state.executionProgress.readReceipts),[key]:{...declaration[key],properties:{...declaration[key].properties,path:{type:"string",enum:[...new Set(state.executionProgress.readReceipts.map(r=>r.path))]}}}};
    }
@@ -227,17 +228,21 @@ export function installPlanning(pi,{env=process.env,cwd=process.cwd(),bash,write
  };
  pi.registerTool({name:"task_check",label:"Check active task",description:"Run the active task's declared acceptance checks. action red records a failing behavior test; verify checks implementation and advances only on success. Scope/specification blockers return to planning. This tool does not claim completion without real checks.",parameters:{type:"object",properties:{action:{type:"string",enum:["red","verify"]}}},execute:async(_id,params,signal,_update,ctx)=>{if(canImplement())enterImplementation();return checkTask(params.action??"verify",signal,ctx);}});
  pi.registerTool({name:"task_edit",label:"Edit exact source lines",description:"Replace inclusive 1-based lines of an existing scoped file using its exact current SHA256. lines=[] deletes; end_line=start_line-1 inserts. Hash mismatch never applies. Keep code strings literal; do not double escape quotes. Run task_check after the edit.",parameters:{type:"object",properties:{path:{type:"string"},sha256:{type:"string"},start_line:{type:"integer",minimum:1},end_line:{type:"integer",minimum:0},lines:{type:"array",maxItems:200,items:{type:"string"}}},required:["path","sha256","start_line","end_line","lines"]},execute:async(_id,params,signal)=>{try{const r=await request({action:"task_edit",...params},signal);return {content:[{type:"text",text:JSON.stringify(r)+"\nLine edit applied; run the declared task_check."}]};}catch(e){return {isError:true,content:[{type:"text",text:e.message}]};}}});
- if(read)pi.registerTool({...read,description:read.description+" During implementation recovery, read explicit workspace source or validation dependencies, including files outside write scope and .venv/node_modules source inside the workspace. Dependency writes stay blocked. Limited to eight chunks / 32000 characters per unchanged artifact; at most 200 lines / 12000 characters per chunk. No probe scripts needed.",execute:async(id,params,signal,update,ctx)=>{
+ const sourceReader=read&&{...read,parameters:{...read.parameters,properties:{...read.parameters?.properties,pattern:{type:"string",minLength:1,maxLength:200,description:"During recovery, find literal text in this source file and return matching lines with line numbers. Use this to locate a symbol in a large dependency, then read a focused offset."}}},description:read.description+" During implementation recovery, read explicit workspace source or validation dependencies, including files outside write scope and .venv/node_modules source inside the workspace. Dependency writes stay blocked. For large modules use pattern to find literal symbol text with line numbers instead of rereading imports. Limited to eight chunks / 32000 characters per unchanged artifact; at most 200 lines / 12000 characters per chunk. No probe scripts needed.",execute:async(id,params,signal,update,ctx)=>{
   try{
    await request({action:"progress",discovery:false},signal);
    if(state.needsReview||state.needsRoadmap||state.needsBrief||state.clarification?.waiting)throw Error("Reconcile the request and complete roadmap/brief before reading source");
-   if(!state.forceEdit&&!revisionRequired)return await read.execute(id,params,signal,update,ctx);
+   if(!state.forceEdit&&!revisionRequired&&params.pattern===undefined)return await read.execute(id,params,signal,update,ctx);
    const result=await request({action:"task_read",...params},signal),r=result.read;
-   return {content:[{type:"text",text:r.path+" (line "+r.startLine+")\n"+r.content+(r.truncated?"\n[Truncated; next offset: "+r.nextOffset+"]":"")}]};
+   return {content:[{type:"text",text:r.path+" (line "+r.startLine+")\n"+(params.pattern!==undefined&&!r.content?"No literal matches for "+JSON.stringify(params.pattern)+". Use exact case-sensitive symbol text.":r.content)+(r.truncated?"\n[Truncated; next offset: "+r.nextOffset+"]":"")}]};
   }catch(e){return {isError:true,content:[{type:"text",text:e.message}]};}
- }});
+ }};
+ if(sourceReader)pi.registerTool(sourceReader);
  pi.registerTool({name:"task_context",label:"Read current task files",description:"Read bounded current source/test file snapshots for the active task after discovery is exhausted. Every snapshot includes a bounded overview of all task files. Optional path prioritizes an explicit in-scope file; directory or invalid priorities safely fall back to the scoped overview. Offset selects the prioritized file character offset. At most two snapshots per unchanged artifact state. Use the contents to implement, then task_check.",parameters:{type:"object",properties:{path:{type:"string"},offset:{type:"integer",minimum:0}}},execute:async(_id,params,signal)=>{try{const path=typeof params.path==="string"&&params.path.startsWith(cwd+"/")?relative(cwd,params.path):params.path;const result=await request({action:"task_context",...params,path},signal);return {content:[{type:"text",text:JSON.stringify(result.context)}]};}catch(e){return {isError:true,content:[{type:"text",text:e.message}]};}}});
  const testTarget=()=>{const task=state?.tasks?.find(t=>t.id===state.active);return task?.test_files?.find(p=>!p.endsWith("/"))??task?.files?.find(p=>/(?:^|\/)(?:test_[^/]+\.py|[^/]+\.test\.[cm]?[jt]s)$/.test(p));};
+ if(read)pi.registerTool({name:"grep",label:"Search source",description:"Find literal symbol text in one workspace source file, including .venv/node_modules dependencies. Returns matching lines with line numbers. Use this instead of rereading the first page of a large module, then read a focused offset. Same bounded read allowance; no shell or writes.",parameters:{type:"object",properties:{path:{type:"string"},pattern:{type:"string",minLength:1,maxLength:200},offset:{type:"integer",minimum:1},limit:{type:"integer",minimum:1,maximum:200}},required:["path","pattern"]},execute:async(id,params,signal,update,ctx)=>{
+  return sourceReader.execute(id,params,signal,update,ctx);
+ }});
  if(write)pi.registerTool({name:"write_task_test",label:"Write active task test",description:"Write a real behavior test for the active task. Supply the complete test file content only; the harness selects its allowed test path. This ends stalled inspection and restores normal tools.",parameters:{type:"object",properties:{content:{type:"string",minLength:1}},required:["content"]},async execute(id,params,signal,update,ctx){
   await request({action:"status"},signal);const target=testTarget();
   if(!state.active||state.needsReview||state.needsBrief||!target)return {isError:true,content:[{type:"text",text:"The active task needs an explicit test file in its scope before using the task test writer."}]};
@@ -305,7 +310,7 @@ export function installPlanning(pi,{env=process.env,cwd=process.cwd(),bash,write
   if(checkpoint?.recovery?.repairMode==="native"&&event.toolName==="task_edit")return deny(ctx,"Hash line edits are paused after a malformed or rejected call. Use ordinary scoped edit/write with complete valid arguments.");
   if(halted)return stop(ctx,"Repeated tool loop stopped normally; work remains incomplete. Send a new instruction with a changed approach to retry.");
   if(sourceTarget()&&(!["edit","write","task_edit"].includes(event.toolName)||event.toolName==="task_edit"&&checkpoint?.recovery?.repairMode==="native"))return deny(ctx,repairInstruction());
-  if(revisionRequired&&!(event.toolName==="read"&&boundedRead())&&!["task_patch","task_replan","task_context"].includes(event.toolName))return deny(ctx,"A verified specification blocker prevents this check. Use task_patch with include_files and test_files to repair the active task; task_context supplies current files and outside-scope drift. Repeating red/status cannot repair scope.");
+  if(revisionRequired&&!(SOURCE_READ.has(event.toolName)&&boundedRead())&&!["task_patch","task_replan","task_context"].includes(event.toolName))return deny(ctx,"A verified specification blocker prevents this check. Use task_patch with include_files and test_files to repair the active task; task_context supplies current files and outside-scope drift. Repeating red/status cannot repair scope.");
   if(canImplement()&&awaitingEdit()&&(event.toolName==="task_check"||event.toolName==="plan"&&["red","verify"].includes(event.input?.action)))return deny(ctx,"These unchanged files already have a check result requiring an edit. Fix the reported source/test error or implement the recorded red with scoped edit/write; checks return after an artifact changes. Do not repeat red or verify without an edit.");
   const signature=JSON.stringify([event.toolName,event.input]);
   lastInput=event.input;lastTool=event.toolName;
@@ -330,7 +335,7 @@ export function installPlanning(pi,{env=process.env,cwd=process.cwd(),bash,write
     catch(e){return deny(ctx,e.message);}
    }
    if(READ.has(event.toolName)||event.toolName==="bash"||event.toolName==="agent_task"){
-    if((state.forceEdit||revisionRequired)&&event.toolName==="read"&&boundedRead())return;
+    if((state.forceEdit||revisionRequired)&&SOURCE_READ.has(event.toolName)&&boundedRead())return;
     if(state.forceEdit)return deny(ctx,(state.executionProgress?.completedCalls??0)>=24?"24 tool results without an artifact change. Stop inspection and use supplied source for scoped edit/write, then task_check. Checkpoints do not reopen reads.":"General discovery is exhausted. Use bounded native read for an explicit source/validation file if its allowance remains, or task_context, then scoped edit/write and task_check. Bash/search remain paused.");
     await request({action:"progress",discovery:true});
    }

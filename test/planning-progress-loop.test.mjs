@@ -259,3 +259,19 @@ test('bounded dependency source reads use the existing allowance without grantin
  const resumed=make();await resumed.run({action:'reconcile',request_id:resumed.status().review.request_id,decision:'continue',summary:'same task'});
  assert.equal(resumed.status().executionProgress.targetedReads,2);assert.deepEqual(resumed.status().tasks,before.tasks);
 });
+
+
+test('bounded literal source search locates dependency symbols and keeps its query in durable receipts',async()=>{
+ const {work,manager,make}=await fixture();
+ const dir=join(work,'.venv/lib');mkdirSync(dir,{recursive:true});
+ writeFileSync(join(dir,'large.py'),'# import\n'.repeat(1000)+'title = "Nav"\n'+'# body\n'.repeat(1000)+'other_title = "Other"\n');
+ for(let i=0;i<8;i++)await manager.run({action:'progress',discovery:true});
+ const args={action:'task_read',path:'.venv/lib/large.py',pattern:'title',limit:1};
+ const first=await manager.run(args);assert.equal(first.read.content,'1001: title = "Nav"');assert.equal(first.read.nextOffset,1002);assert.equal(first.executionProgress.targetedReads,1);assert.equal(first.executionProgress.readReceipts[0].pattern,'title');
+ const next=await manager.run({...args,offset:first.read.nextOffset});assert.equal(next.read.content,'2002: other_title = "Other"');
+ const again=await manager.run(args);assert.equal(again.read.reusedAllowance,true);assert.equal(again.executionProgress.targetedReads,2);
+ const no=await manager.run({...args,pattern:'title.*'});assert.equal(no.read.content,'','literal text, not a regex');assert.equal(no.read.truncated,false);
+ await assert.rejects(manager.run({...args,pattern:''}),/literal/);
+ const resumed=make();await resumed.run({action:'reconcile',request_id:resumed.status().review.request_id,decision:'continue',summary:'same task'});
+ assert.equal((await resumed.run(args)).read.reusedAllowance,true);
+});

@@ -47,12 +47,14 @@ export default function(pi){
 }`);
 writeFileSync(join(agent,'settings.json'),JSON.stringify({retry:{enabled:false}}));
 writeFileSync(join(agent,'models.json'),JSON.stringify({providers:{live:{baseUrl:'http://127.0.0.1:11434/v1',api:'openai-completions',apiKey:'ollama',models:[{id:model,name:'Live Flint',reasoning:true,input:['text'],contextWindow:32768,maxTokens:4096,cost:{input:0,output:0,cacheRead:0,cacheWrite:0}}]}}}));
+const thinking=process.env.AGENTBOX_LIVE_THINKING??'high',timeout=Number(process.env.AGENTBOX_LIVE_TIMEOUT_MS??240000);
+if(!Number.isFinite(timeout)||timeout<1000||timeout>600000)throw Error('Live timeout must be 1000..600000 milliseconds');
 const broker=await serveDelegation(manager,join(root,'plan.sock'));
 try{
- const result=await runProcess('pi',['--model','live/'+model,'-e',extension,'-p','continue'],work,{timeout:240000,env:{...process.env,PI_CODING_AGENT_DIR:agent,AGENTBOX_PLAN_SOCKET:broker.socket,AGENTBOX_CHECKPOINT_WORKERS:'1'}});
+ const result=await runProcess('pi',['--model','live/'+model,'--thinking',thinking,'-e',extension,'-p','continue'],work,{timeout,env:{...process.env,PI_CODING_AGENT_DIR:agent,AGENTBOX_PLAN_SOCKET:broker.socket,AGENTBOX_CHECKPOINT_WORKERS:'1'}});
  writeFileSync(join(root,'output.log'),result.out+result.err);
  const saved=JSON.parse(readFileSync(stateFile));
- const summary={exit:result.code,active:manager.status().active,checks,baselinePreserved:JSON.stringify(saved.tasks[0].baseline)===JSON.stringify(baseline),testsPreserved:readFileSync(join(work,'test_screen.py'),'utf8')===tests+'\n',source:readFileSync(join(work,'screen.py'),'utf8'),events};
+ const summary={model,thinking,timeout,exit:result.code,active:manager.status().active,checks,baselinePreserved:JSON.stringify(saved.tasks[0].baseline)===JSON.stringify(baseline),testsPreserved:readFileSync(join(work,'test_screen.py'),'utf8')===tests+'\n',source:readFileSync(join(work,'screen.py'),'utf8'),events};
  writeFileSync(join(root,'result.json'),JSON.stringify(summary,null,2));
  console.log(JSON.stringify({...summary,events:undefined}));
  if(result.code!==0||summary.active!==null||!summary.testsPreserved||!summary.baselinePreserved)process.exitCode=1;
