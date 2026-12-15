@@ -236,3 +236,26 @@ test('failure focus never attributes external syntax or missing-name imports to 
  out='File "'+join(work,'test_answer.py')+'", line 1\nImportError: cannot import name answer from answer';
  await assert.rejects(manager.run({action:'red'}));assert.equal(manager.status().executionProgress.repair.path,undefined);assert.match(manager.status().executionProgress.repair.diagnostic,/ImportError/);
 });
+
+
+test('bounded dependency source reads use the existing allowance without granting writes or escapes',async()=>{
+ const {work,manager,make}=await fixture();
+ const directory=join(work,'.venv/lib/python3.13/site-packages/textual');mkdirSync(directory,{recursive:true});
+ const source='line of dependency source\n'.repeat(10000);writeFileSync(join(directory,'app.py'),source);
+ const js=join(work,'node_modules/pkg');mkdirSync(js,{recursive:true});writeFileSync(join(js,'index.js'),'export const answer = 42;\n');
+ mkdirSync(join(work,'.venv/__pycache__'));writeFileSync(join(work,'.venv/__pycache__/cached.py'),'cached');
+ const outside=tempDir('ab-dependency-escape-');writeFileSync(join(outside,'secret.py'),'OUTSIDE');symlinkSync(join(outside,'secret.py'),join(directory,'escape.py'));
+ for(let i=0;i<8;i++)await manager.run({action:'progress',discovery:true});
+ const before=manager.status();
+ const result=await manager.run({action:'task_read',path:'.venv/lib/python3.13/site-packages/textual/app.py',offset:500,limit:3});
+ assert.equal(result.read.content,'line of dependency source\nline of dependency source\nline of dependency source');
+ assert.equal(result.executionProgress.targetedReads,1);assert.equal(result.executionProgress.calls,before.executionProgress.calls);
+ assert.equal((await manager.run({action:'task_read',path:'.venv/lib/python3.13/site-packages/textual/app.py',offset:500,limit:3})).read.reusedAllowance,true);
+ await manager.run({action:'task_read',path:'node_modules/pkg/index.js'});
+ for(const path of ['.venv/__pycache__/cached.py','.venv/lib/python3.13/site-packages/textual/escape.py'])await assert.rejects(manager.run({action:'task_read',path}));
+ const hooks={};installPlanning({on:(n,f)=>hooks[n]=f,registerTool:()=>{}},{cwd:work,env:{AGENTBOX_PLAN_SOCKET:'fake'},ask:async req=>({ok:true,result:await manager.run(req)})});
+ const denied=await hooks.tool_call({toolName:'write',input:{path:'.venv/lib/python3.13/site-packages/textual/app.py',content:'changed'}});assert.equal(denied.block,true);
+ assert.equal(readFileSync(join(directory,'app.py'),'utf8'),source);
+ const resumed=make();await resumed.run({action:'reconcile',request_id:resumed.status().review.request_id,decision:'continue',summary:'same task'});
+ assert.equal(resumed.status().executionProgress.targetedReads,2);assert.deepEqual(resumed.status().tasks,before.tasks);
+});

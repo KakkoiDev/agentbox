@@ -249,3 +249,31 @@ test('every provider request refreshes stale high-priority workflow and base too
  }
  assert.match(initial,/"needsReview":true/,'original prompt must not be mutated');
 });
+
+
+test('continuation restores a missing planning section and refreshes split base tool instructions',async()=>{
+ const hooks={},state={active:'001',phase:'implement',forceEdit:true,nextAction:'Fix source',tasks:[{id:'001',files:['app.py'],red:{recorded:true,current:true,awaitingEdit:true}}],executionProgress:{task:'001',calls:8}};
+ let active=['bash','read','edit','write','plan'];
+ installPlanning({on:(n,f)=>hooks[n]=f,registerTool:()=>{},getActiveTools:()=>active,setActiveTools:n=>active=n},{env:{AGENTBOX_PLAN_SOCKET:'fake'},ask:async()=>({ok:true,result:state})});
+ const initial=(await hooks.before_agent_start({systemPrompt:'base'})).systemPrompt;
+ const base='base\n<tools>\n- bash: Execute commands\n- kit_search: Research\n</tools>\n<rules>\n- Use bash for file operations like ls, rg, find\n</rules>';
+ const declarations=active.map(name=>({type:'function',function:{name}}));
+ for(const format of ['messages','system','systemInstruction']){
+  const payload={tools:declarations};
+  if(format==='messages')payload.messages=[{role:'developer',content:base},{role:'user',content:base}];
+  if(format==='system')payload.system=[{type:'text',text:base}];
+  if(format==='systemInstruction')payload.systemInstruction={parts:[{text:base}]};
+  const result=await hooks.before_provider_request({payload});
+  const texts=result.messages?result.messages.filter(m=>['system','developer'].includes(m.role)).map(m=>m.content):result.system?.map(p=>p.text)??result.systemInstruction.parts.map(p=>p.text);
+  const instruction=texts.join('\n');
+  assert.match(instruction,/Implementation is active/);assert.match(instruction,/An unchanged check result requires an edit/);
+  assert.match(instruction,/<tools>\nAvailable now: edit, write/);assert.doesNotMatch(instruction,/- bash:|- kit_search:|- Use bash/);
+  assert.equal(instruction.split('## Project planning').length-1,1);
+  if(result.messages)assert.equal(result.messages.find(m=>m.role==='user').content,base);
+ }
+ // The base prompt and planning section can also arrive as separate text blocks.
+ const result=await hooks.before_provider_request({payload:{tools:declarations,messages:[{role:'developer',content:[{type:'text',text:base},{type:'text',text:initial.slice(initial.indexOf('\n\n## Project planning'))}]}]}});
+ const text=result.messages[0].content.map(p=>p.text).join('\n');
+ assert.match(text,/<tools>\nAvailable now: edit, write/);assert.doesNotMatch(text,/- bash:|- Use bash/);
+ assert.equal(text.split('## Project planning').length-1,1);
+});

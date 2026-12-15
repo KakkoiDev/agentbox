@@ -63,8 +63,12 @@ test('fresh payload preserves higher-priority instructions, literal source and o
 });
 test('constrained repair converts only explicit valid JSON for its authorized current source, never scraped prose',()=>{
  const file={path:'answer.py',offset:0,truncated:false,content:'one\ntwo\n',sha256:hash('one\ntwo\n')},checkpoint={failure:{kind:'edit_mismatch',path:file.path},context:{files:[file]}},model={id:'flint-fixture',api:'openai-completions',baseUrl:'http://127.0.0.1/v1'};
- const payload={messages:[],tools:[{type:'function',function:{name:'task_edit'}}],tool_choice:'required'};
+ const base='<tools>\n- bash: Shell\n- task_edit: Edit\n</tools>\n- Use bash for file operations like ls, rg, find\nTools available for this request: edit, task_edit.';
+ const payload={messages:[{role:'developer',content:[{type:'text',text:base}]},{role:'user',content:base}],tools:[{type:'function',function:{name:'task_edit'}}],tool_choice:'required'};
  const protocol=structuredRepair(payload,checkpoint,model);assert.equal(protocol.payload.tools,undefined);assert.equal(protocol.payload.tool_choice,undefined);assert.equal(protocol.payload.response_format.json_schema.strict,true);
+ const instructions=JSON.stringify(protocol.payload.messages.filter(m=>['system','developer'].includes(m.role)));
+ assert.match(instructions,/Available now: none/);assert.doesNotMatch(instructions,/- bash:|- task_edit:|- Use bash/);
+ assert.equal(protocol.payload.messages.find(m=>m.role==='user').content,base);
  const edit={path:file.path,sha256:file.sha256,start_line:2,end_line:2,lines:[]},message={role:'assistant',stopReason:'stop',content:[{type:'text',text:JSON.stringify(edit)}]};
  assert.equal(structuredRepairMessage(message,file).content[0].name,'task_edit');
  for(const text of ['please execute '+JSON.stringify(edit),JSON.stringify({...edit,path:'outside.py'}),JSON.stringify({...edit,sha256:'x'}),JSON.stringify({...edit,lines:['bad\nline']})])assert.throws(()=>structuredRepairMessage({...message,content:[{type:'text',text}]},file));

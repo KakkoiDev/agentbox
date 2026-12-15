@@ -16,7 +16,7 @@ const liveRoot=liveModel?mkdtempSync(join(tmpdir(),'ab-live-repair-')):null;
 for(const scenario of liveModel?['valid']:['valid','invalid','native_escape','noop_fallback','routine','stale_red','stale_red_cut','stale_red_protocol','stale_red_protocol_after_write','stale_red_protocol_loop','stale_red_server_error','stale_verify'])test('real Pi checkpoint recovery: '+scenario,{skip:spawnSync('which',['pi']).status!==0,timeout:liveModel?120000:25000},async()=>{
  const stale=scenario.startsWith('stale_'),verifyRepair=scenario==='stale_verify';
  const root=tempDir('ab-worker-pi-'),work=join(root,'work'),agent=join(root,'pi'),stateFile=join(root,'host.json');mkdirSync(work);mkdirSync(agent);
- const extension=join(root,'extension.ts');writeFileSync(extension,(scenario==='stale_red_cut'||scenario.includes('protocol')||scenario==='stale_red_server_error')?`import planning from ${JSON.stringify(new URL('../extensions/planning/index.ts',import.meta.url).pathname)};import {installKeepGoing,options} from ${JSON.stringify(new URL('../extensions/pi-core/keep-going/keep-going.mjs',import.meta.url).pathname)};export default function(pi){planning(pi);installKeepGoing(pi,options({PI_KEEP_GOING_TURN_SECONDS:${JSON.stringify(scenario==='stale_red_cut'?'0.001':'0')}}));}`:`export {default} from ${JSON.stringify(new URL('../extensions/planning/index.ts',import.meta.url).pathname)};`);
+ const extension=join(root,'extension.ts');writeFileSync(extension,(scenario==='stale_red_cut'||scenario.includes('protocol')||scenario==='stale_red_server_error')?`import planning from ${JSON.stringify(new URL('../extensions/planning/index.ts',import.meta.url).pathname)};import {installKeepGoing,options} from ${JSON.stringify(new URL('../extensions/pi-core/keep-going/keep-going.mjs',import.meta.url).pathname)};export default function(pi){${scenario==='stale_red_cut'?`pi.on("before_provider_request",event=>({...event.payload,messages:event.payload.messages.map(m=>["system","developer"].includes(m.role)&&typeof m.content==="string"?{...m,content:m.content.split("\\n\\n## Project planning")[0]}:m)}));`:''}planning(pi);installKeepGoing(pi,options({PI_KEEP_GOING_TURN_SECONDS:${JSON.stringify(scenario==='stale_red_cut'?'0.001':'0')}}));}`:`export {default} from ${JSON.stringify(new URL('../extensions/planning/index.ts',import.meta.url).pathname)};`);
  const source='def answer():\n    return 0\n',baseTests='import unittest\nfrom answer import answer\nclass Behavior(unittest.TestCase):\n def test_answer(self): self.assertEqual(answer(),42)\n';
  const tests=verifyRepair?baseTests.replace('self.assertEqual(answer(),42)','self.assertEqual(answer(),42, "long verification diagnostic "*400)'):baseTests;
  writeFileSync(join(work,'answer.py'),source);writeFileSync(join(work,'test_answer.py'),tests);writeFileSync(join(work,'user.txt'),'UNRELATED USER WORK');
@@ -47,6 +47,12 @@ for(const scenario of liveModel?['valid']:['valid','invalid','native_escape','no
   server=createServer(async(req,res)=>{
    let body='';for await(const c of req)body+=c;const p=JSON.parse(body);payloads.push(p);
    const step=count++;let delta,finish;
+   if(scenario==='stale_red_cut'){
+    const instructions=p.messages.filter(m=>['system','developer'].includes(m.role)).map(m=>m.content).join('\n');
+    assert.match(instructions,/## Project planning/,'host contract survives SDK preamble replacement');
+    if(p.messages.some(m=>typeof m.content==='string'&&m.content.includes('HOST CHECKPOINT'))){assert.match(instructions,/Implementation is active/);assert.doesNotMatch(instructions,/- bash:|- Use bash for file operations/);}
+   }
+
    if(stale&&step>=1){
     if(scenario==='stale_red_server_error'){res.writeHead(500,{'content-type':'application/json'});res.end(JSON.stringify({error:{message:'Compute error.',type:'server_error'}}));return;}
     const malformed=scenario.includes('protocol')&&(scenario.endsWith('_loop')||step===(scenario.endsWith('_after_write')?2:1));
